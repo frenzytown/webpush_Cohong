@@ -17,7 +17,7 @@ export async function features(db, env = process.env) {
 
   async function notify(owner, target, message = "Tin mới từ giáo viên") {
     const { rows } = await db.query(
-      "SELECT endpoint,json FROM subscriptions JOIN users ON uid=id WHERE owner=$1 AND ($2::integer IS NULL OR id=$3)",
+      "SELECT endpoint,json FROM subscriptions JOIN users ON uid=id WHERE class_id=$1 AND ($2::uuid IS NULL OR id=$3)",
       [owner, target, target],
     );
     for (const row of rows)

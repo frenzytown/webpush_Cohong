@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { createPool, initializeDatabase } from "./database.mjs";
 
@@ -14,9 +15,9 @@ function encodeHash(hash) {
 export async function migrateSqliteToPostgres(
   source,
   pool,
-  { initialize = true, resetSequences = true } = {},
+  { initialize = true, skipUuidForeignKeys = false } = {},
 ) {
-  if (initialize) await initializeDatabase(pool);
+  if (initialize) await initializeDatabase(pool, { skipUuidForeignKeys });
   const client = await pool.connect();
   let inTransaction = false;
   try {
@@ -31,28 +32,74 @@ export async function migrateSqliteToPostgres(
     const users = source
       .prepare("SELECT id,login,name,owner,salt,hash FROM users ORDER BY id")
       .all();
-    const orderedUsers = [
-      ...users.filter((row) => row.owner === null),
-      ...users.filter((row) => row.owner !== null),
-    ];
-    for (const user of orderedUsers)
-      await client.query(
-        "INSERT INTO users(id,login,name,owner,salt,hash) VALUES($1,$2,$3,$4,$5,$6)",
-        [user.id, user.login, user.name, user.owner, user.salt, encodeHash(user.hash)],
-      );
-
     const classes = source.prepare("SELECT id,teacher FROM classes ORDER BY id").all();
-    for (const row of classes)
-      await client.query("INSERT INTO classes(id,teacher) VALUES($1,$2)", [
-        row.id,
-        row.teacher,
-      ]);
-
     const posts = source
       .prepare(
         "SELECT id,owner,target,kind,day,body,hidden,filename,data FROM posts ORDER BY id",
       )
       .all();
+    const actualUsers = users.filter(
+      (user) => user.login !== null || user.salt !== null || user.hash !== null,
+    );
+    const userIds = new Map(actualUsers.map(({ id }) => [String(id), randomUUID()]));
+    const classValues = new Set([
+      ...classes.map(({ id }) => String(id)),
+      ...users.filter(({ owner }) => owner !== null).map(({ owner }) => String(owner)),
+      ...posts.filter(({ owner }) => owner !== null).map(({ owner }) => String(owner)),
+    ]);
+    const classIds = new Map([...classValues].map((id) => [id, randomUUID()]));
+    const postIds = new Map(posts.map(({ id }) => [String(id), randomUUID()]));
+    const classNameById = new Map(users.map(({ id, name }) => [String(id), name]));
+    let classTimestamp = Date.now() - classValues.size;
+
+    for (const row of classes)
+      await client.query(
+        "INSERT INTO classes(id,name,teacher,created_at) VALUES($1,$2,$3,$4)",
+        [
+          classIds.get(String(row.id)),
+          classNameById.get(String(row.id)) || `Lớp ${row.id}`,
+          null,
+          new Date(classTimestamp++).toISOString(),
+        ],
+      );
+    for (const oldId of classValues)
+      if (!classes.some(({ id }) => String(id) === oldId))
+        await client.query(
+          "INSERT INTO classes(id,name,teacher,created_at) VALUES($1,$2,$3,$4)",
+          [classIds.get(oldId), `Lớp ${oldId}`, null, new Date(classTimestamp++).toISOString()],
+        );
+
+    for (const user of actualUsers) {
+      const classId = user.owner == null ? null : classIds.get(String(user.owner));
+      if (user.owner != null && !classId)
+        throw new Error(`Không tìm thấy mã lớp cũ của tài khoản ${user.login || user.id}`);
+      await client.query(
+        "INSERT INTO users(id,login,name,class_id,account_type,salt,hash) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        [
+          userIds.get(String(user.id)),
+          user.login,
+          user.name,
+          classId,
+          user.owner == null ? "teacher" : "family",
+          user.salt,
+          encodeHash(user.hash),
+        ],
+      );
+    }
+    for (const row of classes)
+      if (row.teacher != null)
+        await client.query("UPDATE classes SET teacher=$1 WHERE id=$2", [
+          userIds.get(String(row.teacher)),
+          classIds.get(String(row.id)),
+        ]);
+    for (const oldId of classValues)
+      if (!classes.some(({ id }) => String(id) === oldId) && userIds.has(oldId))
+        await client.query("UPDATE classes SET teacher=$1 WHERE id=$2", [
+          userIds.get(oldId),
+          classIds.get(oldId),
+        ]);
+
+    let postTimestamp = Date.now() - posts.length;
     for (const row of posts) {
       const legacyScore = typeof row.body === "string" ? row.body.trim() : "";
       const score =
@@ -61,11 +108,11 @@ export async function migrateSqliteToPostgres(
           ? Number(legacyScore.replace(",", "."))
           : null;
       await client.query(
-        "INSERT INTO posts(id,owner,target,kind,day,body,score,hidden,filename,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        "INSERT INTO posts(id,class_id,target,kind,day,body,score,hidden,filename,data,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         [
-          row.id,
-          row.owner,
-          row.target,
+          postIds.get(String(row.id)),
+          row.owner == null ? null : classIds.get(String(row.owner)),
+          row.target == null ? null : userIds.get(String(row.target)),
           row.kind,
           row.day,
           row.body,
@@ -73,13 +120,17 @@ export async function migrateSqliteToPostgres(
           Boolean(row.hidden),
           row.filename,
           row.data === null ? null : Buffer.from(row.data),
+          new Date(postTimestamp++).toISOString(),
         ],
       );
     }
 
     const reads = source.prepare("SELECT post,uid FROM reads ORDER BY post,uid").all();
     for (const row of reads)
-      await client.query("INSERT INTO reads(post,uid) VALUES($1,$2)", [row.post, row.uid]);
+      await client.query("INSERT INTO reads(post,uid) VALUES($1,$2)", [
+        postIds.get(String(row.post)),
+        userIds.get(String(row.uid)),
+      ]);
 
     const subscriptions = source
       .prepare("SELECT endpoint,uid,json FROM subscriptions ORDER BY endpoint")
@@ -87,7 +138,7 @@ export async function migrateSqliteToPostgres(
     for (const row of subscriptions)
       await client.query(
         "INSERT INTO subscriptions(endpoint,uid,json) VALUES($1,$2,$3)",
-        [row.endpoint, row.uid, row.json],
+        [row.endpoint, userIds.get(String(row.uid)), row.json],
       );
 
     const oldKeys = source.prepare("SELECT keys FROM vapid LIMIT 1").get()?.keys;
@@ -97,11 +148,6 @@ export async function migrateSqliteToPostgres(
         [oldKeys],
       );
 
-    if (resetSequences)
-      for (const table of ["users", "posts"])
-        await client.query(
-          `SELECT setval(pg_get_serial_sequence('${table}', 'id'), COALESCE(MAX(id), 1), COUNT(*) > 0) FROM ${table}`,
-        );
     await client.query("COMMIT");
     inTransaction = false;
     return {

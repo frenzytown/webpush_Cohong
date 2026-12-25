@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 export const ROLE_PERMISSION_KEYS = [
@@ -24,6 +25,9 @@ export const DEFAULT_ROLE_PERMISSIONS = {
 export function createPool(env = process.env) {
   if (!env.DATABASE_URL && !env.PGHOST)
     throw new Error("Cần cấu hình DATABASE_URL hoặc PGHOST");
+  const poolMax = env.PGPOOL_MAX == null || env.PGPOOL_MAX === "" ? 2 : Number(env.PGPOOL_MAX);
+  if (!Number.isInteger(poolMax) || poolMax < 1 || poolMax > 4)
+    throw new Error("PGPOOL_MAX phải là số nguyên từ 1 đến 4");
   let connectionString = env.DATABASE_URL;
   const overrides = {};
   if (env.PGHOST) overrides.host = env.PGHOST;
@@ -52,16 +56,25 @@ export function createPool(env = process.env) {
     : env.PGSSLMODE === "require"
       ? { rejectUnauthorized: false }
       : undefined;
-  return new Pool({
+  const pool = new Pool({
     ...(connectionString ? { connectionString } : {}),
     ...overrides,
     ...(ssl ? { ssl } : {}),
-    max: Number(env.PGPOOL_MAX || 5),
+    max: poolMax,
+    idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
   });
+  pool.on("error", () => {
+    console.error(
+      "PostgreSQL idle connection lost; it was discarded and the pool will reconnect on the next query.",
+    );
+  });
+  return pool;
 }
 
-async function migrateClassOwnership(db) {
+async function migrateClassOwnership(db, { legacyOwnerSchema = false } = {}) {
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -83,8 +96,8 @@ async function migrateClassOwnership(db) {
     const { rows: legacyOwners } = await client.query(
       "SELECT table_name FROM information_schema.columns WHERE table_schema='public' AND column_name='owner' AND table_name IN ('users','posts')",
     );
-    const hasUserOwner = legacyOwners.some((row) => row.table_name === "users");
-    const hasPostOwner = legacyOwners.some((row) => row.table_name === "posts");
+    const hasUserOwner = legacyOwnerSchema || legacyOwners.some((row) => row.table_name === "users");
+    const hasPostOwner = legacyOwnerSchema || legacyOwners.some((row) => row.table_name === "posts");
     if (hasUserOwner) {
       await client.query(
         "UPDATE users SET account_type=CASE WHEN owner IS NULL THEN 'teacher' ELSE 'family' END WHERE account_type IS NULL AND login IS NOT NULL",
@@ -189,7 +202,140 @@ async function migrateClassOwnership(db) {
   }
 }
 
-export async function initializeDatabase(db) {
+async function migrateIdsToUuid(db, { skipUuidForeignKeys = false } = {}) {
+  const client = await db.connect();
+  const idTables = ["users", "posts", "classes", "subjects", "class_timetable"];
+  const references = [
+    ["sessions", "uid", "users"],
+    ["posts", "target", "users"],
+    ["posts", "author", "users"],
+    ["posts", "class_id", "classes"],
+    ["posts", "subject_id", "subjects"],
+    ["reads", "post", "posts"],
+    ["reads", "uid", "users"],
+    ["classes", "teacher", "users"],
+    ["subjects", "class_id", "classes"],
+    ["class_timetable", "class_id", "classes"],
+    ["class_timetable", "subject_id", "subjects"],
+    ["subscriptions", "uid", "users"],
+    ["users", "class_id", "classes"],
+  ];
+  const quote = (identifier) => `"${identifier.replaceAll('"', '""')}"`;
+  try {
+    await client.query("BEGIN");
+    const { rowCount } = await client.query(
+      "SELECT version FROM schema_migrations WHERE version=3",
+    );
+    if (rowCount) {
+      await client.query("COMMIT");
+      return;
+    }
+    const mappings = new Map();
+    for (const table of idTables) {
+      const { rows } = await client.query(`SELECT id FROM ${table}`);
+      mappings.set(
+        table,
+        new Map(rows.map(({ id }) => [String(id), randomUUID()])),
+      );
+      await client.query(`ALTER TABLE ${table} ADD COLUMN uuid_id_migration UUID`);
+      for (const { id } of rows)
+        await client.query(`UPDATE ${table} SET uuid_id_migration=$1 WHERE id=$2`, [
+          mappings.get(table).get(String(id)),
+          id,
+        ]);
+    }
+
+    const activeReferences = references;
+    for (const [table, column, target] of activeReferences) {
+      const migrationColumn = `uuid_${column}_migration`;
+      await client.query(
+        `ALTER TABLE ${table} ADD COLUMN ${quote(migrationColumn)} UUID`,
+      );
+      const { rows } = await client.query(
+        `SELECT ${quote(column)} AS old_id FROM ${table} WHERE ${quote(column)} IS NOT NULL`,
+      );
+      for (const { old_id } of rows) {
+        const newId = mappings.get(target).get(String(old_id));
+        if (!newId)
+          throw new Error(`Không tìm thấy ID liên kết trong ${table}.${column}`);
+        await client.query(
+          `UPDATE ${table} SET ${quote(migrationColumn)}=$1 WHERE ${quote(column)}=$2`,
+          [newId, old_id],
+        );
+      }
+    }
+
+    for (const table of idTables)
+      await client.query(`ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_pkey`);
+    await client.query("ALTER TABLE reads DROP CONSTRAINT IF EXISTS reads_pkey");
+    for (const table of idTables)
+      await client.query(`DROP INDEX IF EXISTS ${table}_pkey`);
+    await client.query("ALTER TABLE subjects DROP CONSTRAINT IF EXISTS subjects_class_id_name_key");
+    await client.query("ALTER TABLE class_timetable DROP CONSTRAINT IF EXISTS class_timetable_class_id_weekday_period_key");
+    for (const [table, column] of activeReferences)
+      await client.query(
+        `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_${column}_fkey`,
+      );
+
+    for (const [table, column] of activeReferences) {
+      const oldColumn = `integer_${column}_migration`;
+      await client.query(
+        `ALTER TABLE ${table} RENAME COLUMN ${quote(column)} TO ${quote(oldColumn)}`,
+      );
+      await client.query(`ALTER TABLE ${table} ADD COLUMN ${quote(column)} UUID`);
+      await client.query(
+        `UPDATE ${table} SET ${quote(column)}=${quote(`uuid_${column}_migration`)} WHERE ${quote(`uuid_${column}_migration`)} IS NOT NULL`,
+      );
+      await client.query(`ALTER TABLE ${table} DROP COLUMN ${quote(oldColumn)}`);
+      await client.query(`ALTER TABLE ${table} DROP COLUMN ${quote(`uuid_${column}_migration`)}`);
+    }
+    for (const table of idTables) {
+      await client.query(
+        `ALTER TABLE ${table} RENAME COLUMN id TO integer_id_migration`,
+      );
+      await client.query(`ALTER TABLE ${table} ADD COLUMN id UUID`);
+      await client.query(`UPDATE ${table} SET id=uuid_id_migration`);
+      await client.query(`ALTER TABLE ${table} DROP COLUMN integer_id_migration`);
+      await client.query(`ALTER TABLE ${table} DROP COLUMN uuid_id_migration`);
+      await client.query(`ALTER TABLE ${table} ALTER COLUMN id SET NOT NULL`);
+      await client.query(
+        `ALTER TABLE ${table} ALTER COLUMN id SET DEFAULT gen_random_uuid()`,
+      );
+      await client.query(`ALTER TABLE ${table} ADD CONSTRAINT ${table}_pkey PRIMARY KEY(id)`);
+    }
+    await client.query(
+      "ALTER TABLE reads ADD CONSTRAINT reads_pkey PRIMARY KEY(post,uid)",
+    );
+    await client.query(
+      "ALTER TABLE subjects ADD CONSTRAINT subjects_class_id_name_key UNIQUE(class_id,name)",
+    );
+    await client.query(
+      "ALTER TABLE class_timetable ADD CONSTRAINT class_timetable_class_id_weekday_period_key UNIQUE(class_id,weekday,period)",
+    );
+    if (!skipUuidForeignKeys)
+      for (const [table, column, target] of activeReferences)
+        await client.query(
+          `ALTER TABLE ${table} ADD CONSTRAINT ${table}_${column}_fkey FOREIGN KEY(${quote(column)}) REFERENCES ${target}(id)${table === "reads" && column === "post" ? " ON DELETE CASCADE" : ""}`,
+        );
+    for (const sequence of [
+      "users_id_seq",
+      "posts_id_seq",
+      "classes_id_seq",
+      "subjects_id_seq",
+      "class_timetable_id_seq",
+    ])
+      await client.query(`DROP SEQUENCE IF EXISTS ${sequence}`);
+    await client.query("INSERT INTO schema_migrations(version) VALUES(3)");
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function initializeDatabase(db, options = {}) {
   await db.query(`
     CREATE TABLE IF NOT EXISTS users(
       id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -199,7 +345,6 @@ export async function initializeDatabase(db) {
       account_type TEXT,
       phone TEXT,
       email TEXT,
-      group_name TEXT,
       hidden BOOLEAN NOT NULL DEFAULT FALSE,
       salt TEXT,
       hash TEXT,
@@ -211,7 +356,7 @@ export async function initializeDatabase(db) {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS group_name TEXT;
+    ALTER TABLE users DROP COLUMN IF EXISTS group_name;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0;
@@ -232,11 +377,13 @@ export async function initializeDatabase(db) {
       hidden BOOLEAN NOT NULL DEFAULT FALSE,
       filename TEXT,
       data BYTEA,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       author INTEGER REFERENCES users(id)
     );
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS author INTEGER REFERENCES users(id);
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS score NUMERIC;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
     CREATE TABLE IF NOT EXISTS reads(
       post INTEGER REFERENCES posts(id) ON DELETE CASCADE,
       uid INTEGER REFERENCES users(id),
@@ -246,8 +393,10 @@ export async function initializeDatabase(db) {
       id INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
       teacher INTEGER REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       archived BOOLEAN NOT NULL DEFAULT FALSE
     );
+    ALTER TABLE classes ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
     ALTER TABLE classes ADD COLUMN IF NOT EXISTS archived BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS subjects(
       id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -272,12 +421,6 @@ export async function initializeDatabase(db) {
     ALTER TABLE class_timetable ALTER COLUMN start_time DROP NOT NULL;
     ALTER TABLE class_timetable ALTER COLUMN end_time DROP NOT NULL;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS subject_id INTEGER REFERENCES subjects(id);
-    CREATE TABLE IF NOT EXISTS class_collaborators(
-      class_id INTEGER NOT NULL REFERENCES classes(id),
-      teacher_id INTEGER NOT NULL REFERENCES users(id),
-      PRIMARY KEY(class_id, teacher_id),
-      CHECK(class_id <> teacher_id)
-    );
     CREATE TABLE IF NOT EXISTS role_permissions(
       role TEXT PRIMARY KEY,
       permissions TEXT NOT NULL
@@ -295,7 +438,32 @@ export async function initializeDatabase(db) {
       version INTEGER PRIMARY KEY
     );
   `);
-  await migrateClassOwnership(db);
+  await migrateClassOwnership(db, options);
+  const { rows: classesWithoutTimestamp } = await db.query(
+    "SELECT id FROM classes WHERE created_at IS NULL ORDER BY id",
+  );
+  let classTimestamp = Date.now() - classesWithoutTimestamp.length;
+  for (const room of classesWithoutTimestamp) {
+    await db.query("UPDATE classes SET created_at=$1 WHERE id=$2", [
+      new Date(classTimestamp++).toISOString(),
+      room.id,
+    ]);
+  }
+  await db.query("ALTER TABLE classes ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP");
+  await db.query("ALTER TABLE classes ALTER COLUMN created_at SET NOT NULL");
+  const { rows: postsWithoutTimestamp } = await db.query(
+    "SELECT id FROM posts WHERE created_at IS NULL ORDER BY id",
+  );
+  let timestamp = Date.now() - postsWithoutTimestamp.length;
+  for (const post of postsWithoutTimestamp) {
+    await db.query("UPDATE posts SET created_at=$1 WHERE id=$2", [
+      new Date(timestamp++).toISOString(),
+      post.id,
+    ]);
+  }
+  await db.query("ALTER TABLE posts ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP");
+  await db.query("ALTER TABLE posts ALTER COLUMN created_at SET NOT NULL");
+  await db.query("DROP TABLE IF EXISTS class_collaborators");
   await db.query(
     "UPDATE users SET account_type=CASE WHEN class_id IS NULL THEN 'teacher' ELSE 'family' END WHERE account_type IS NULL AND login IS NOT NULL",
   );
@@ -336,7 +504,7 @@ export async function initializeDatabase(db) {
     "SELECT id,name FROM users WHERE account_type='teacher' AND login IS NOT NULL",
   );
   for (const teacher of teachers) {
-    const teacherId = Number(teacher.id);
+    const teacherId = teacher.id;
     const { rows } = await db.query(
       "SELECT id FROM classes WHERE teacher=$1",
       [teacherId],
@@ -347,4 +515,5 @@ export async function initializeDatabase(db) {
         teacherId,
       ]);
   }
+  await migrateIdsToUuid(db, options);
 }

@@ -27,7 +27,7 @@ Hoàn thiện trang hướng dẫn cài đặt Sổ Liên Lạc, sau đó tạo 
 - `Dockerfile` dùng Node.js 24, cài production dependencies, chạy `npm start` và mặc định lắng nghe `0.0.0.0:3000`; Render cần tạo Web Service dạng Docker từ thư mục gốc.
 - `.dockerignore` loại `.env`, chứng chỉ `*.pem`, `*.sqlite*` và thư mục phụ trợ khỏi image; không cần lưu database trên ổ đĩa Render.
 - `server.mjs` dùng `PORT`, cung cấp `/healthz` bằng một truy vấn PostgreSQL, chỉ chấp nhận `ORIGIN` đã cấu hình cho request có Origin và bật cookie `Secure` khi `ORIGIN` là HTTPS.
-- `database.mjs` nhận `DATABASE_URL`, hỗ trợ TLS và override bằng các biến `PG*`; khi app khởi động, schema được khởi tạo nhưng database phải được tạo sẵn ở Aiven.
+- `database.mjs` nhận `DATABASE_URL`, hỗ trợ TLS và override bằng các biến `PG*`; pool mặc định giới hạn 2 kết nối mỗi tiến trình (`PGPOOL_MAX` từ 1–4), đóng kết nối idle sau 30 giây, bật TCP keepalive và để `pg-pool` thay client idle lỗi ở lần truy vấn kế tiếp. Schema được khởi tạo khi app khởi động nhưng database phải được tạo sẵn ở Aiven.
 - `README.md` đã có quy trình Render + Aiven; `teacher.sh` tạo tài khoản giáo viên trên database mà biến môi trường hiện tại trỏ tới.
 - Trang hướng dẫn cài đặt sẽ được phục vụ tại `/huong-dan-cai-dat`, dùng URL hiện tại để mở ứng dụng và có thể truy cập từ màn hình đăng nhập.
 
@@ -45,6 +45,7 @@ Render --> AivenPostgreSQL
 
 ### Kiểm tra trước và sau deploy
 - Trước deploy, chạy `npm test` bằng Node.js 24+ và đảm bảo thay đổi được xác nhận, không đẩy database hoặc secrets lên Git.
+- Bộ test xác nhận giới hạn, timeout idle, keepalive, listener lỗi idle và từ chối giá trị `PGPOOL_MAX` ngoài phạm vi; không retry tự động các thao tác đang chạy khi mất kết nối.
 - Trong Render, xác nhận build Docker và log khởi động thành công; nếu kết nối DB lỗi, kiểm tra `DATABASE_URL`, tên database, TLS và allowlist Aiven mà không đưa URL/mật khẩu vào chat.
 - Mở URL HTTPS mới, xác nhận trang, `/huong-dan-cai-dat`, tài nguyên PWA và manifest tải được; gọi `/healthz` và xác nhận HTTP `200` cùng `{"status":"ok"}`.
 - Tạo tài khoản giáo viên mới qua `teacher.sh` với kết nối an toàn tới đúng Aiven database, rồi thử đăng nhập/đăng xuất và tạo/đọc lại bản ghi giả.
@@ -68,6 +69,7 @@ Một service mới build từ `main` và có URL Render mới; service hiện t
 Service mới khởi chạy với secret kết nối tới đúng PostgreSQL Aiven và chỉ chấp nhận origin public thực tế.
 - Xác nhận PostgreSQL Aiven đang hoạt động và database đích (dự kiến `student`) tồn tại; đổi mật khẩu nếu thông tin cũ từng bị lộ.
 - Trong Render **Environment**, thêm `DATABASE_URL` làm secret với connection string Aiven trỏ tới database đích và giữ cấu hình TLS; chỉ đặt `PGDATABASE` riêng nếu URL chưa trỏ đúng database.
+- Giữ `PGPOOL_MAX=2` cho mỗi tiến trình Render Free; tính tổng kết nối của mọi service/process và công cụ cục bộ so với giới hạn Aiven Free là 20 (một phần được dành cho vận hành).
 - Đặt `ORIGIN` bằng URL HTTPS thực tế của service mới, không có dấu `/` cuối, rồi lưu và deploy lại.
 - Nếu Aiven bật IP allowlist, dùng outbound CIDR hiển thị trong phần Connect/Outbound của service Render và chỉ cho phép các dải cần thiết.
 

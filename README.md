@@ -8,11 +8,11 @@
 2. Cấu hình `DATABASE_URL` trỏ tới PostgreSQL rồi chạy `npm start`; máy chủ lắng nghe trên `0.0.0.0` và cổng `PORT` (mặc định `3000`).
 3. Tạo quản trị viên đầu tiên bằng `bash admin.sh` và tài khoản giáo viên bằng `bash teacher.sh`; cả hai lệnh dùng kết nối database trong môi trường hiện tại. Mật khẩu ban đầu là `123456aA@` và tài khoản phải đổi ở lần đăng nhập đầu tiên. Quản trị viên có thể tạo giáo viên và tài khoản ban phụ huynh trong mục **Tài khoản**; tài khoản gia đình được tạo từ danh sách học sinh.
 
-Giáo viên có thể ẩn học sinh khỏi danh sách đang hoạt động rồi lọc danh sách **Đã ẩn** để hiện lại; thao tác này không xóa tài khoản, bài đăng hay lịch sử. Danh sách hỗ trợ phân tổ và lọc theo tổ. Phụ huynh đăng nhập có thể tự cập nhật tên hiển thị và thông tin liên hệ tùy chọn trong mục **Tài khoản**; quản trị viên xem được liên hệ, còn giáo viên lớp xem được khi vai trò được cấp quyền **Xem liên hệ gia đình trong lớp**.
+Giáo viên có thể ẩn học sinh khỏi danh sách đang hoạt động rồi lọc danh sách **Đã ẩn** để hiện lại; thao tác này không xóa tài khoản, bài đăng hay lịch sử. Phụ huynh đăng nhập có thể tự cập nhật tên hiển thị và thông tin liên hệ tùy chọn trong mục **Tài khoản**; quản trị viên xem được liên hệ, còn giáo viên lớp xem được khi vai trò được cấp quyền **Xem liên hệ gia đình trong lớp**.
 
-Lớp là bản ghi riêng trong bảng `classes`, không còn được tạo như người dùng giả trong `users`. Giáo viên xem và quản lý danh sách lớp mình phụ trách trong mục **Tài khoản**, có thể tạo lớp và đổi tên lớp; quản trị viên có thể tạo lớp, chọn hoặc đổi giáo viên phụ trách. Cập nhật schema tự chuyển liên kết lớp cũ sang cấu trúc mới khi ứng dụng khởi động.
+Lớp là bản ghi riêng trong bảng `classes`, không còn được tạo như người dùng giả trong `users`. Giáo viên xem và quản lý danh sách lớp mình phụ trách trong mục **Tài khoản**, có thể tạo lớp và đổi tên lớp; quản trị viên có thể tạo lớp, chọn hoặc đổi giáo viên phụ trách. Cập nhật schema tự chuyển liên kết lớp cũ sang cấu trúc mới khi ứng dụng khởi động. Khi nâng cấp database cũ, ứng dụng đổi khóa chính người dùng, lớp, bài đăng, môn học và tiết học sang UUID trong một transaction, đồng thời remap khóa ngoại; ID cũ sẽ thay đổi, vì vậy hãy sao lưu PostgreSQL trước lần deploy đầu tiên có migration này.
 
-Thời khóa biểu được sửa trong popup, chỉ chọn môn đã đăng ký; thời gian bắt đầu/kết thúc không bắt buộc và có thể lưu giáo viên phụ trách từng tiết. Học sinh/gia đình chỉ xem lịch. Trong **Tài khoản**, chủ lớp có thể lưu trữ/khôi phục lớp; lưu trữ không xóa dữ liệu, phụ huynh vẫn xem được lịch sử và lớp cần được khôi phục trước khi gửi nội dung mới. Chủ lớp cũng có thể thêm giáo viên cộng tác bằng tên đăng nhập và gỡ quyền khi cần. Cộng tác viên chỉ xem được thông báo/nhắc học tập chung và có thể gửi các loại tin đó cho phụ huynh cả lớp; họ không xem danh sách học sinh, điểm, tin riêng hoặc gửi tệp. Phụ huynh nhận push nếu đã cho phép thông báo trên thiết bị.
+Thời khóa biểu được sửa trong popup, chỉ chọn môn đã đăng ký; thời gian bắt đầu/kết thúc không bắt buộc và có thể lưu giáo viên phụ trách từng tiết. Học sinh/gia đình chỉ xem lịch. Trong **Tài khoản**, chủ lớp có thể lưu trữ/khôi phục lớp; lưu trữ không xóa dữ liệu, phụ huynh vẫn xem được lịch sử và lớp cần được khôi phục trước khi gửi nội dung mới. Phụ huynh nhận push nếu đã cho phép thông báo trên thiết bị.
 
 Các loại tài khoản là **Giáo viên**, **Quản trị**, **Học sinh/Phụ huynh** và **Ban phụ huynh**. Quản trị có toàn quyền; trong **Tài khoản**, quản trị cấu hình quyền theo từng loại tài khoản bằng các quyền chức năng. Ban phụ huynh được gán vào một lớp và mặc định có thể xem lịch/thông báo, tạo thông báo chung; chỉ bật thêm quyền khi cần. Không cấp quyền xem/sửa dữ liệu học sinh nếu không cần thiết.
 
@@ -22,7 +22,7 @@ Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Mật kh�
 
 ## Deploy Render (ứng dụng) + Aiven (database)
 
-Render Free có thể host ứng dụng công khai.u tiếp tục nằm trong PostgreSQL Aiven đã thiết lập. Gói miễn phí chỉ áp dụng cho host Render; phí/quota Aiven vẫn áp dụng. Không tạo Neon hoặc chuyển `school.sqlite`/dữ liệu cũ; database mới của ứng dụng cần tài khoản giáo viên mới.
+Render Free có thể host ứng dụng công khai; dữ liệu tiếp tục nằm trong PostgreSQL Aiven đã thiết lập. Gói miễn phí chỉ áp dụng cho host Render; phí/quota Aiven vẫn áp dụng. Không tạo Neon hoặc chuyển `school.sqlite`/dữ liệu cũ; database mới của ứng dụng cần tài khoản giáo viên mới.
 
 1. Xác nhận PostgreSQL Aiven đang hoạt động và database đích (dự kiến `student`) đã tồn tại. Ứng dụng tự tạo bảng nhưng không tự tạo database. Nếu mật khẩu Aiven từng bị chia sẻ qua chat, hãy đổi mật khẩu trước khi triển khai.
 2. Kết nối repository GitHub với Render, tạo **Web Service** từ nhánh `main`, chọn **Docker** và Dockerfile ở thư mục gốc. Dockerfile dùng Node.js 24, lắng nghe `PORT` (mặc định `3000`) và không đóng gói SQLite, `.env` hoặc chứng chỉ.
@@ -31,6 +31,12 @@ Render Free có thể host ứng dụng công khai.u tiếp tục nằm trong Po
 5. Nếu Aiven có IP allowlist, lấy các dải outbound của service tại Render **Connect → Outbound** và cho phép các CIDR cần thiết trong Aiven. Render chia sẻ các dải outbound theo vùng; chỉ thêm dải phù hợp, không mở `0.0.0.0/0` chỉ để né lỗi kết nối.
 6. Trên máy an toàn có Node.js 24+, lấy connection string từ Aiven Console mà không lưu vào shell history, rồi chạy `bash teacher.sh` để tạo giáo viên mới trên đúng database.
 7. Mở `https://<domain-render>/healthz` và xác nhận HTTP `200` với `{"status":"ok"}`; sau đó thử đăng nhập/đăng xuất và ghi/đọc một bản ghi giả.
+
+### Connection pool cho Render Free + Aiven Free
+
+`pg.Pool` mặc định giới hạn hai kết nối cho mỗi tiến trình Node.js (`PGPOOL_MAX` có thể đặt từ `1` đến `4`), đóng kết nối nhàn rỗi sau 30 giây và bật TCP keepalive. Khi một client nhàn rỗi phát lỗi, `pg-pool` loại client đó khỏi pool; yêu cầu database tiếp theo sẽ mở client mới. Lệnh đang chạy tại thời điểm mất kết nối vẫn có thể thất bại và không được tự retry mù vì thao tác ghi có thể đã được PostgreSQL thực hiện.
+
+Aiven PostgreSQL Free giới hạn tổng cộng 20 kết nối, trong đó Aiven dành riêng 3–6 kết nối cho vận hành; giới hạn này áp dụng cho toàn bộ ứng dụng, mọi Render service/process, script quản trị và client local cộng lại. Giữ `PGPOOL_MAX=2` cho một Render process và tính thêm các kết nối của service cũ hoặc công cụ đang chạy; đừng tăng pool chỉ để che tình trạng nghẽn. Gói Free không có PgBouncer của Aiven. Xem [giới hạn kết nối PostgreSQL](https://aiven.io/docs/products/postgresql/reference/pg-connection-limits) và [giới hạn Free tier](https://aiven.io/docs/products/postgresql/concepts/pg-free-tier).
 
 Render Free có thể ngủ sau một khoảng không truy cập, khiến lượt mở đầu tiên chậm; filesystem của service là tạm thời. Aiven vẫn tính phí và giới hạn theo gói dịch vụ hiện có. Đây là cấu hình demo/nhu cầu nhỏ, không cam kết SLA; cân nhắc quyền riêng tư, kiểm soát truy cập và sao lưu trước khi dùng dữ liệu học sinh thật.
 
