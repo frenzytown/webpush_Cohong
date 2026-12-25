@@ -532,57 +532,95 @@ function renderTimetable(data) {
   const card = el(panel, "section", "");
   card.className = "card class-management";
   el(card, "h2", "Thời khóa biểu");
-  el(card, "p", "Lịch học của lớp, sắp xếp theo thứ và tiết.").className = "muted";
+  el(card, "p", "Lịch học theo tuần của lớp. Học sinh và gia đình chỉ xem được thời khóa biểu.").className = "muted";
+  let scheduleForm;
   if (data.canManageClass && !data.archived) {
     const weekdayOptions = weekdays
       .slice(1)
       .map((name, index) => `<option value="${index + 1}">${name}</option>`)
       .join("");
-    const scheduleForm = form(
+    scheduleForm = form(
       "Thêm hoặc sửa tiết học",
-      `<input type="hidden" name="id"><label>Thứ<select name="weekday" required>${weekdayOptions}</select></label><label>Tiết số<input name="period" type="number" min="1" max="12" required></label><label>Môn học<input name="subject" maxlength="80" required></label><label>Bắt đầu<input name="startTime" type="time" required></label><label>Kết thúc<input name="endTime" type="time" required></label>`,
+      `<input type="hidden" name="id"><label>Thứ<select name="weekday" required>${weekdayOptions}</select></label><label>Tiết số<input name="period" type="number" min="1" max="12" required></label><label>Môn học đã đăng ký<select name="subjectId" required><option value="">Chọn môn học</option></select></label><label>Bắt đầu<input name="startTime" type="time" required></label><label>Kết thúc<input name="endTime" type="time" required></label>`,
       "Lưu tiết học",
-      ({ id, weekday, period, subject, startTime, endTime }) =>
+      ({ id, weekday, period, subjectId, startTime, endTime }) =>
         change("scheduleSave", {
           ...(id ? { id: Number(id) } : {}),
           weekday: Number(weekday),
           period: Number(period),
-          subject: subject.trim(),
+          subjectId: Number(subjectId),
           startTime,
           endTime,
         }),
-      { parent: card, description: "Mỗi lớp chỉ có một môn trong cùng một thứ và tiết; có thể nhập tối đa 12 tiết mỗi ngày." },
+      { parent: card, description: "Chỉ chọn môn học đã đăng ký cho lớp. Mỗi lớp chỉ có một môn trong cùng một thứ và tiết; có thể nhập tối đa 12 tiết mỗi ngày." },
     );
     scheduleForm.classList.add("timetable-form");
+    const subjectSelect = scheduleForm.elements.namedItem("subjectId");
+    for (const subject of data.subjects) {
+      const option = el(subjectSelect, "option", subject.name);
+      option.value = subject.id;
+    }
+    if (!data.subjects.length) {
+      const submit = scheduleForm.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      el(scheduleForm, "p", "Hãy thêm môn học ở mục Môn học trước khi lập thời khóa biểu.").className = "help";
+    }
   }
-  const list = el(card, "div", "");
-  list.className = "class-list timetable-list";
   if (!data.timetable.length) {
-    const empty = el(list, "div", "Chưa có tiết học trong thời khóa biểu.");
+    const empty = el(card, "div", "Chưa có tiết học trong thời khóa biểu.");
     empty.className = "empty-state";
-    return;
   }
-  for (const entry of data.timetable) {
-    const row = el(list, "div", "");
-    row.className = "class-row timetable-row";
-    const label = el(row, "div", "");
-    el(label, "strong", `${weekdays[entry.weekday]} · Tiết ${entry.period}`);
-    el(label, "span", `${entry.start_time}–${entry.end_time} · ${entry.subject}`);
-    if (data.canManageClass && !data.archived) {
-      button(row, "Sửa", () => {
-        scheduleForm.elements.namedItem("id").value = entry.id;
-        scheduleForm.elements.namedItem("weekday").value = entry.weekday;
-        scheduleForm.elements.namedItem("period").value = entry.period;
-        scheduleForm.elements.namedItem("subject").value = entry.subject;
-        scheduleForm.elements.namedItem("startTime").value = entry.start_time;
-        scheduleForm.elements.namedItem("endTime").value = entry.end_time;
-        scheduleForm.scrollIntoView({ behavior: "smooth", block: "center" });
-        scheduleForm.elements.namedItem("subject").focus();
-      }, false, "subtle");
-      button(row, "Xóa tiết", async () => {
-        if (confirm(`Xóa ${weekdays[entry.weekday]}, tiết ${entry.period} (${entry.subject})?`))
-          await change("scheduleDelete", { id: entry.id });
-      }, false, "subtle");
+  const maxPeriod = Math.max(5, ...data.timetable.map((entry) => entry.period));
+  const entries = new Map(
+    data.timetable.map((entry) => [`${entry.weekday}:${entry.period}`, entry]),
+  );
+  const scroll = el(card, "div", "");
+  scroll.className = "timetable-scroll";
+  const table = el(scroll, "table", "");
+  table.className = "timetable-grid";
+  el(table, "caption", `Thời khóa biểu ${data.room}`);
+  const head = el(table, "thead", "");
+  const headerRow = el(head, "tr", "");
+  const periodHeader = el(headerRow, "th", "Tiết");
+  periodHeader.scope = "col";
+  for (const day of weekdays.slice(1)) {
+    const th = el(headerRow, "th", day);
+    th.scope = "col";
+  }
+  const body = el(table, "tbody", "");
+  for (let period = 1; period <= maxPeriod; period++) {
+    const row = el(body, "tr", "");
+    const th = el(row, "th", `Tiết ${period}`);
+    th.scope = "row";
+    for (let weekday = 1; weekday <= 7; weekday++) {
+      const cell = el(row, "td", "");
+      const entry = entries.get(`${weekday}:${period}`);
+      if (!entry) {
+        cell.textContent = "—";
+        cell.className = "timetable-empty-cell";
+        continue;
+      }
+      cell.className = "timetable-cell";
+      el(cell, "strong", entry.subject);
+      el(cell, "span", `${entry.start_time}–${entry.end_time}`).className = "timetable-time";
+      if (data.canManageClass && !data.archived) {
+        const actions = el(cell, "div", "");
+        actions.className = "timetable-actions";
+        button(actions, "Sửa", () => {
+          scheduleForm.elements.namedItem("id").value = entry.id;
+          scheduleForm.elements.namedItem("weekday").value = entry.weekday;
+          scheduleForm.elements.namedItem("period").value = entry.period;
+          scheduleForm.elements.namedItem("subjectId").value = entry.subject_id ?? "";
+          scheduleForm.elements.namedItem("startTime").value = entry.start_time;
+          scheduleForm.elements.namedItem("endTime").value = entry.end_time;
+          scheduleForm.scrollIntoView({ behavior: "smooth", block: "center" });
+          scheduleForm.elements.namedItem("subjectId").focus();
+        }, false, "subtle");
+        button(actions, "Xóa", async () => {
+          if (confirm(`Xóa ${weekdays[entry.weekday]}, tiết ${entry.period} (${entry.subject})?`))
+            await change("scheduleDelete", { id: entry.id });
+        }, false, "subtle");
+      }
     }
   }
 }
@@ -609,8 +647,17 @@ function renderSubjects(data) {
   for (const subject of data.subjects) {
     const row = el(list, "div", "");
     row.className = "class-row";
-    el(row, "strong", subject.name);
-    el(row, "span", "Dùng cho thông báo điểm của lớp").className = "muted";
+    const label = el(row, "label", "Tên môn học");
+    const input = el(label, "input");
+    input.type = "text";
+    input.value = subject.name;
+    input.maxLength = 80;
+    input.required = true;
+    input.autocomplete = "off";
+    button(row, "Lưu tên", () => change("renameSubject", {
+      id: subject.id,
+      name: input.value.trim(),
+    }), false, "subtle");
   }
 }
 

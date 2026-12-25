@@ -101,11 +101,13 @@ export async function initializeDatabase(db) {
       class_id INTEGER NOT NULL REFERENCES classes(id),
       weekday INTEGER NOT NULL CHECK(weekday BETWEEN 1 AND 7),
       period INTEGER NOT NULL CHECK(period BETWEEN 1 AND 12),
+      subject_id INTEGER REFERENCES subjects(id),
       subject TEXT NOT NULL,
       start_time TEXT NOT NULL,
       end_time TEXT NOT NULL,
       UNIQUE(class_id,weekday,period)
     );
+    ALTER TABLE class_timetable ADD COLUMN IF NOT EXISTS subject_id INTEGER REFERENCES subjects(id);
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS subject_id INTEGER REFERENCES subjects(id);
     CREATE TABLE IF NOT EXISTS class_collaborators(
       class_id INTEGER NOT NULL REFERENCES classes(id),
@@ -123,6 +125,20 @@ export async function initializeDatabase(db) {
       keys TEXT NOT NULL
     );
   `);
+  const { rows: legacyTimetable } = await db.query(
+    "SELECT id,class_id,subject FROM class_timetable WHERE subject_id IS NULL",
+  );
+  for (const entry of legacyTimetable) {
+    const { rows: [subject] } = await db.query(
+      "SELECT id FROM subjects WHERE class_id=$1 AND lower(name)=lower($2) ORDER BY id LIMIT 1",
+      [entry.class_id, entry.subject],
+    );
+    if (subject)
+      await db.query("UPDATE class_timetable SET subject_id=$1 WHERE id=$2", [
+        subject.id,
+        entry.id,
+      ]);
+  }
   const { rows: legacyGrades } = await db.query(
     "SELECT id,body FROM posts WHERE kind='Điểm' AND score IS NULL",
   );

@@ -434,7 +434,7 @@ export async function createApp(db, env = process.env) {
           [owner],
         );
         const { rows: timetable } = await db.query(
-          "SELECT id,weekday,period,subject,start_time,end_time FROM class_timetable WHERE class_id=$1 ORDER BY weekday,period",
+          "SELECT timetable.id,timetable.weekday,timetable.period,timetable.subject_id,COALESCE(subjects.name,timetable.subject) AS subject,timetable.start_time,timetable.end_time FROM class_timetable timetable LEFT JOIN subjects ON subjects.id=timetable.subject_id AND subjects.class_id=timetable.class_id WHERE timetable.class_id=$1 ORDER BY timetable.weekday,timetable.period",
           [owner],
         );
         const room = await db.query("SELECT name FROM users WHERE id=$1", [owner]);
@@ -566,31 +566,50 @@ export async function createApp(db, env = process.env) {
           [owner, name],
         );
         return send(created[0]);
+      } else if (action === "renameSubject") {
+        permit(teacher && canManageClass && !archived);
+        check(Number.isInteger(body.id) && valid(body.name, 80));
+        const name = body.name.trim();
+        const existing = await db.query(
+          "SELECT id FROM subjects WHERE class_id=$1 AND id<>$2 AND lower(name)=lower($3)",
+          [owner, body.id, name],
+        );
+        check(!existing.rowCount, "Môn học đã tồn tại trong lớp", 409);
+        const { rows: renamed } = await db.query(
+          "UPDATE subjects SET name=$1 WHERE id=$2 AND class_id=$3 RETURNING id,name",
+          [name, body.id, owner],
+        );
+        check(renamed.length, "Không tìm thấy môn học", 404);
+        return send(renamed[0]);
       } else if (action === "scheduleSave") {
         permit(teacher && canManageClass && !archived);
         check(
           Number.isInteger(body.weekday) && body.weekday >= 1 && body.weekday <= 7 &&
             Number.isInteger(body.period) && body.period >= 1 && body.period <= 12 &&
-            valid(body.subject, 80) &&
+            Number.isInteger(body.subjectId) && body.subjectId > 0 &&
             /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(body.startTime) &&
             /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(body.endTime) &&
             body.startTime < body.endTime,
-          "Kiểm tra thứ, tiết học, môn và khung giờ",
+          "Kiểm tra thứ, tiết học, môn đã đăng ký và khung giờ",
         );
-        const subject = body.subject.trim();
+        const { rows: [subject] } = await db.query(
+          "SELECT id,name FROM subjects WHERE id=$1 AND class_id=$2",
+          [body.subjectId, owner],
+        );
+        check(subject, "Hãy chọn môn học đã đăng ký cho lớp này", 404);
         try {
           if (body.id != null) {
             check(Number.isInteger(body.id));
             const { rows: updated } = await db.query(
-              "UPDATE class_timetable SET weekday=$1,period=$2,subject=$3,start_time=$4,end_time=$5 WHERE id=$6 AND class_id=$7 RETURNING id,weekday,period,subject,start_time,end_time",
-              [body.weekday, body.period, subject, body.startTime, body.endTime, body.id, owner],
+              "UPDATE class_timetable SET weekday=$1,period=$2,subject_id=$3,subject=$4,start_time=$5,end_time=$6 WHERE id=$7 AND class_id=$8 RETURNING id,weekday,period,subject_id,subject,start_time,end_time",
+              [body.weekday, body.period, subject.id, subject.name, body.startTime, body.endTime, body.id, owner],
             );
             check(updated.length, "Không tìm thấy tiết học", 404);
             return send(updated[0]);
           }
           const { rows: created } = await db.query(
-            "INSERT INTO class_timetable(class_id,weekday,period,subject,start_time,end_time) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,weekday,period,subject,start_time,end_time",
-            [owner, body.weekday, body.period, subject, body.startTime, body.endTime],
+            "INSERT INTO class_timetable(class_id,weekday,period,subject_id,subject,start_time,end_time) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,weekday,period,subject_id,subject,start_time,end_time",
+            [owner, body.weekday, body.period, subject.id, subject.name, body.startTime, body.endTime],
           );
           return send(created[0]);
         } catch (error) {
