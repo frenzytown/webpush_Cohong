@@ -14,6 +14,8 @@ Thời khóa biểu được sửa trong popup, chỉ chọn môn đã đăng k�
 
 Các loại tài khoản là **Giáo viên**, **Quản trị**, **Học sinh/Phụ huynh** và **Ban phụ huynh**. Quản trị có toàn quyền; trong **Tài khoản**, quản trị cấu hình quyền theo từng loại tài khoản bằng các quyền chức năng. Ban phụ huynh được gán vào một lớp và mặc định có thể xem lịch/thông báo, tạo thông báo chung; chỉ bật thêm quyền khi cần. Không cấp quyền xem/sửa dữ liệu học sinh nếu không cần thiết.
 
+Đăng nhập sai mật khẩu 5 lần sẽ khóa tài khoản cho đến khi quản trị viên mở khóa hoặc đặt lại mật khẩu. Trong **Tài khoản → Quản lý người dùng**, quản trị có thể tìm tài khoản, khóa/mở khóa và đặt mật khẩu mới; tài khoản được đặt lại phải đổi mật khẩu khi đăng nhập tiếp theo. Khi API trả lỗi 403, giao diện hiển thị thêm nút **Đăng xuất**.
+
 Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Mật khẩu mặc định được dùng chung nên chỉ gửi riêng cho đúng người nhận; hãy đổi ngay lần đăng nhập đầu và tránh dùng lại mật khẩu này ở nơi khác. Không đưa dữ liệu học sinh vào repository.
 
 ## Deploy Render (ứng dụng) + Aiven (database)

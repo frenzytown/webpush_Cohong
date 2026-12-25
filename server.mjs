@@ -166,15 +166,6 @@ export async function createApp(db, env = process.env) {
         "Yêu cầu không hợp lệ",
         403,
       );
-      if (req.headers.origin)
-        check(
-          [env.ORIGIN || "http://localhost:" + port, "http://127.0.0.1:" + port].includes(
-            req.headers.origin,
-          ),
-          "Sai nguồn",
-          403,
-        );
-
       let raw = "";
       req.setEncoding("utf8");
       for await (const part of req) {
@@ -183,6 +174,14 @@ export async function createApp(db, env = process.env) {
       }
       const body = JSON.parse(raw);
       const action = body.action;
+      if (req.headers.origin && action !== "logout")
+        check(
+          [env.ORIGIN || "http://localhost:" + port, "http://127.0.0.1:" + port].includes(
+            req.headers.origin,
+          ),
+          "Sai nguồn",
+          403,
+        );
       const now = Date.now();
       const key = digest(
         req.headers.cookie?.match(/(?:^|; )sid=([a-f0-9]{64})/)?.[1] || "",
@@ -207,10 +206,32 @@ export async function createApp(db, env = process.env) {
           body.login,
         ]);
         const user = users[0];
+        check(user, "Sai tài khoản hoặc mật khẩu", 401);
         check(
-          user && verifyPassword(body.pass, user.salt, user.hash),
-          "Sai tài khoản hoặc mật khẩu",
-          401,
+          !user.account_locked,
+          "Tài khoản đã bị khóa do nhập sai mật khẩu quá 5 lần. Vui lòng liên hệ quản trị viên.",
+          423,
+        );
+        if (!verifyPassword(body.pass, user.salt, user.hash)) {
+          const { rows: updated } = await db.query(
+            "UPDATE users SET failed_login_attempts=failed_login_attempts+1,account_locked=(failed_login_attempts+1 > 5) WHERE id=$1 AND account_locked=FALSE RETURNING failed_login_attempts,account_locked",
+            [user.id],
+          );
+          check(
+            updated[0] && !updated[0].account_locked,
+            "Tài khoản đã bị khóa do nhập sai mật khẩu quá 5 lần. Vui lòng liên hệ quản trị viên.",
+            423,
+          );
+          check(false, "Sai tài khoản hoặc mật khẩu", 401);
+        }
+        const { rows: activeUsers } = await db.query(
+          "UPDATE users SET failed_login_attempts=0 WHERE id=$1 AND account_locked=FALSE RETURNING id",
+          [user.id],
+        );
+        check(
+          activeUsers.length,
+          "Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.",
+          423,
         );
         attempts.delete(ip);
         const sessionToken = token();
@@ -326,6 +347,44 @@ export async function createApp(db, env = process.env) {
         check(valid(body.login, 50) && !body.login.match(/\s/) && valid(body.name));
         await addTeacher(db, body.login, body.name);
         return send({ defaultPassword: DEFAULT_PASSWORD });
+      } else if (action === "adminUserLock") {
+        permit(admin);
+        check(
+          Number.isSafeInteger(body.id) && body.id > 0 && body.id !== user.id,
+          "Không thể quản lý chính tài khoản đang đăng nhập",
+        );
+        check(typeof body.locked === "boolean");
+        check(
+          (await db.query("SELECT id FROM users WHERE id=$1", [body.id])).rowCount,
+          "Không tìm thấy tài khoản",
+          404,
+        );
+        await db.query(
+          "UPDATE users SET account_locked=$1,failed_login_attempts=CASE WHEN $1 THEN failed_login_attempts ELSE 0 END WHERE id=$2",
+          [body.locked, body.id],
+        );
+        if (body.locked)
+          await db.query("DELETE FROM sessions WHERE uid=$1", [body.id]);
+        return send({});
+      } else if (action === "adminResetUserPassword") {
+        permit(admin);
+        check(
+          Number.isSafeInteger(body.id) && body.id > 0 && body.id !== user.id,
+          "Không thể quản lý chính tài khoản đang đăng nhập",
+        );
+        check(body.repeat === body.pass, "Mật khẩu nhập lại chưa khớp");
+        check(valid(body.pass, 128) && body.pass.length >= 6, "Mật khẩu cần từ 6 đến 128 ký tự");
+        check(
+          (await db.query("SELECT id FROM users WHERE id=$1", [body.id])).rowCount,
+          "Không tìm thấy tài khoản",
+          404,
+        );
+        await db.query(
+          "UPDATE users SET salt=$1,hash=$2,must_change_password=TRUE,failed_login_attempts=0,account_locked=FALSE WHERE id=$3",
+          [...password(body.pass), body.id],
+        );
+        await db.query("DELETE FROM sessions WHERE uid=$1", [body.id]);
+        return send({});
       } else if (action === "createCommittee") {
         permit(admin);
         const classId = Number(body.classId);
@@ -570,7 +629,15 @@ export async function createApp(db, env = process.env) {
             configuredRoles.map((entry) => [entry.role, JSON.parse(entry.permissions)]),
           );
         }
+        const { rows: adminUsers } = admin
+          ? await db.query(
+              "SELECT users.id,users.login,users.name,users.account_type,users.account_locked,users.failed_login_attempts,users.must_change_password,owner_user.name AS owner_name FROM users LEFT JOIN users owner_user ON owner_user.id=users.owner WHERE users.id<>$1 AND users.login IS NOT NULL ORDER BY users.account_type,users.name,users.login",
+              [user.id],
+            )
+          : { rows: [] };
         return send({
+          userId: user.id,
+          adminUsers,
           teacher,
           role,
           collaborator,

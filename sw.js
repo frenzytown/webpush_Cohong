@@ -1,4 +1,4 @@
-const CACHE = "so-lien-lac-shell-v10";
+const CACHE = "so-lien-lac-shell-v11";
 const SHELL = ["/", "/huong-dan-cai-dat", "/app.js", "/styles.css", "/manifest.webmanifest", "/icon192.png"];
 
 self.addEventListener("install", (event) => {

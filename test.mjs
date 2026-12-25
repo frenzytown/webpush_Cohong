@@ -204,6 +204,23 @@ try {
     });
   assert.equal((await checkOrigin(env.ORIGIN)).status, 401);
   assert.equal((await checkOrigin("https://other.example")).status, 403);
+  const originLogoutLogin = await fetch(url + "/api", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "login", login: "t", pass: initialPass }),
+  });
+  const originLogoutCookie = originLogoutLogin.headers.get("set-cookie").split(";")[0];
+  const originLogout = await fetch(url + "/api", {
+    method: "POST",
+    headers: {
+      cookie: originLogoutCookie,
+      origin: "https://other.example",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ action: "logout" }),
+  });
+  assert.equal(originLogout.status, 200);
+  assert.match(originLogout.headers.get("set-cookie"), /Max-Age=0/);
   assert.equal((await fetch(url + "/styles.css")).status, 200);
   assert.equal((await fetch(url + "/sw.js")).status, 200);
 
@@ -791,8 +808,35 @@ try {
   assert.ok(!recentTeacherState.posts.some((entry) => entry.body === "recent-0"));
 
   await addAdmin(db, "admin", "Quản trị");
+  await addTeacher(db, "lock-test", "Tài khoản kiểm thử khóa", "lock-secret");
   const admin = client();
   await firstLogin(admin, "admin");
+  const adminState = await admin("state");
+  const lockUser = adminState.adminUsers.find((entry) => entry.login === "lock-test");
+  assert.ok(lockUser);
+  assert.equal("hash" in lockUser, false);
+  const lockedAccount = client();
+  for (let count = 0; count < 5; count++)
+    await lockedAccount("login", { login: "lock-test", pass: "incorrect" }, 401);
+  await lockedAccount("login", { login: "lock-test", pass: "incorrect" }, 423);
+  await lockedAccount("login", { login: "lock-test", pass: "lock-secret" }, 423);
+  await admin("adminUserLock", { id: lockUser.id, locked: false });
+  assert.equal(
+    (await lockedAccount("login", { login: "lock-test", pass: "lock-secret" })).mustChangePassword,
+    true,
+  );
+  await admin("adminUserLock", { id: lockUser.id, locked: true });
+  await lockedAccount("login", { login: "lock-test", pass: "lock-secret" }, 423);
+  await admin("adminResetUserPassword", {
+    id: lockUser.id,
+    pass: "new-lock-secret",
+    repeat: "new-lock-secret",
+  });
+  assert.equal(
+    (await lockedAccount("login", { login: "lock-test", pass: "new-lock-secret" })).mustChangePassword,
+    true,
+  );
+  await admin("adminUserLock", { id: adminState.userId, locked: true }, 400);
   await admin("saveRolePermissions", {
     role: "teacher",
     permissions: DEFAULT_ROLE_PERMISSIONS.teacher.filter(

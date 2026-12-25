@@ -76,7 +76,9 @@ export async function initializeDatabase(db) {
       owner INTEGER REFERENCES users(id),
       salt TEXT,
       hash TEXT,
-      must_change_password BOOLEAN NOT NULL DEFAULT FALSE
+      must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+      failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+      account_locked BOOLEAN NOT NULL DEFAULT FALSE
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_name TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type TEXT;
@@ -85,6 +87,8 @@ export async function initializeDatabase(db) {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS group_name TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS account_locked BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS sessions(
       token TEXT PRIMARY KEY,
       uid INTEGER REFERENCES users(id),

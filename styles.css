@@ -343,6 +343,13 @@ details .read-row { padding: 4px 0 0 15px; }
 .permission-options label { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfdff; }
 .permission-options input { margin-top: 3px; }
 .admin-account-form { margin-top: 15px; }
+.admin-users { margin-top: 16px; }
+.admin-user-list { display: grid; gap: 10px; margin-top: 14px; }
+.admin-user-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px; border: 1px solid var(--line); border-radius: 12px; background: #fbfdff; }
+.admin-user-row p { margin: 5px 0 0; }
+.admin-user-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-user-actions button { min-height: 36px; }
+.alert .logout-button { margin-left: 10px; }
 .student-group { color: #1762c4; font-weight: 650; }
 .read-only-students > p { padding: 9px 0; border-bottom: 1px solid var(--line); }
 .read-only-students > p:last-child { border-bottom: 0; }
@@ -366,6 +373,7 @@ details .read-row { padding: 4px 0 0 15px; }
   .install-preview img { width: 58px; height: 58px; }
   .install-device-grid { grid-template-columns: 1fr; }
   .class-row { align-items: flex-start; flex-direction: column; }
+  .admin-user-row { align-items: flex-start; flex-direction: column; }
   .install-section { padding: 19px; }
   .install-account { grid-template-columns: 1fr; }
 }

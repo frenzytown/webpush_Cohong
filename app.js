@@ -54,7 +54,14 @@ function run(fn) {
     try {
       await fn(event);
     } catch (error) {
-      $("#error").textContent = error.message || "Đã có lỗi xảy ra. Vui lòng thử lại.";
+      const errorBox = $("#error");
+      errorBox.replaceChildren(document.createTextNode(error.message || "Đã có lỗi xảy ra. Vui lòng thử lại."));
+      if (error.status === 403)
+        button(errorBox, "Đăng xuất", async () => {
+          await api("logout");
+          login();
+          setNotice("Đã đăng xuất thành công.");
+        }, false, "logout-button");
       $("#error").scrollIntoView({ block: "nearest" });
     } finally {
       busy = false;
@@ -81,7 +88,10 @@ async function api(action, fields = {}) {
   if (response.status === 401 && action !== "login") login();
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
-    throw Error(result.error || "Không thể xử lý yêu cầu. Vui lòng thử lại.");
+    throw Object.assign(
+      Error(result.error || "Không thể xử lý yêu cầu. Vui lòng thử lại."),
+      { status: response.status },
+    );
   }
   return action === "download" ? response.blob() : response.json();
 }
@@ -477,6 +487,61 @@ function renderAdminAccounts(data) {
   }
 }
 
+function renderAdminUsers(data) {
+  const card = el(panel, "section", "");
+  card.className = "card admin-users";
+  el(card, "h2", "Quản lý người dùng");
+  el(card, "p", "Xem trạng thái tài khoản, khóa/mở khóa hoặc đặt mật khẩu mới. Người dùng sẽ phải đổi mật khẩu sau khi được đặt lại.").className = "help";
+  const search = el(card, "input", "");
+  search.type = "search";
+  search.placeholder = "Tìm theo tên, tên đăng nhập hoặc lớp";
+  search.setAttribute("aria-label", "Tìm người dùng");
+  const list = el(card, "div", "");
+  list.className = "admin-user-list";
+  const draw = () => {
+    list.replaceChildren();
+    const query = search.value.trim().toLocaleLowerCase("vi");
+    const users = (data.adminUsers || []).filter((user) =>
+      [user.name, user.login, user.owner_name, roleNames[user.account_type]]
+        .some((value) => String(value || "").toLocaleLowerCase("vi").includes(query)),
+    );
+    if (!users.length) {
+      el(list, "p", "Không tìm thấy người dùng phù hợp.").className = "help";
+      return;
+    }
+    for (const user of users) {
+      const row = el(list, "section", "");
+      row.className = "admin-user-row";
+      const detail = el(row, "div", "");
+      el(detail, "strong", `${user.name || "Chưa có tên"} · ${user.login}`);
+      const status = user.account_locked ? "Đã khóa" : "Đang hoạt động";
+      const changed = user.must_change_password ? " · cần đổi mật khẩu" : "";
+      const owner = user.owner_name ? ` · Lớp ${user.owner_name}` : "";
+      el(detail, "p", `${roleNames[user.account_type] || "Tài khoản"}${owner} · ${status}${changed} · ${user.failed_login_attempts}/5 lần sai`).className = "help";
+      const actions = el(row, "div", "");
+      actions.className = "admin-user-actions";
+      button(actions, user.account_locked ? "Mở khóa" : "Khóa tài khoản", async () => {
+        await api("adminUserLock", { id: user.id, locked: !user.account_locked });
+        await refresh();
+        setNotice(user.account_locked ? "Đã mở khóa tài khoản." : "Đã khóa tài khoản và kết thúc các phiên đang đăng nhập.");
+      }, false, "subtle");
+      button(actions, "Đặt lại mật khẩu", async () => {
+        const pass = window.prompt("Nhập mật khẩu mới (ít nhất 6 ký tự):");
+        if (pass === null) return;
+        const repeat = window.prompt("Nhập lại mật khẩu mới:");
+        if (repeat === null) return;
+        if (pass !== repeat) throw Error("Mật khẩu nhập lại chưa khớp.");
+        await api("adminResetUserPassword", { id: user.id, pass, repeat });
+        await refresh();
+        setNotice("Đã đặt lại mật khẩu, mở khóa và kết thúc các phiên của tài khoản. Người dùng cần đổi mật khẩu khi đăng nhập.");
+      }, false, "subtle");
+      list.append(row);
+    }
+  };
+  search.addEventListener("input", draw);
+  draw();
+}
+
 function renderPasswordForm(required = false) {
   if (required) {
     reset();
@@ -563,6 +628,7 @@ async function renderAccount(data) {
   if (data.role === "admin") {
     renderRolePermissions(data);
     renderAdminAccounts(data);
+    renderAdminUsers(data);
   }
   renderPasswordForm();
   if (!data.teacher) await renderPushSettings(data);
