@@ -53,8 +53,17 @@ await legacySchemaDb.query(`
     hash TEXT
   );
   INSERT INTO users(login,name) VALUES('parent','Family'),('legacy-teacher','Teacher');
+  CREATE TABLE posts(id INTEGER PRIMARY KEY, kind TEXT, body TEXT);
+  INSERT INTO posts(id,kind,body) VALUES(1,'Điểm','9,5'),(2,'Điểm','Nhận xét'),(3,'Thông báo','9,5');
 `);
 await initializeDatabase(legacySchemaDb);
+assert.equal(
+  Number((await legacySchemaDb.query("SELECT score FROM posts WHERE id=1")).rows[0].score),
+  9.5,
+);
+assert.equal((await legacySchemaDb.query("SELECT score FROM posts WHERE id=2")).rows[0].score, null);
+assert.equal((await legacySchemaDb.query("SELECT score FROM posts WHERE id=3")).rows[0].score, null);
+assert.equal(Boolean((await legacySchemaDb.query("SELECT pinned FROM posts WHERE id=3")).rows[0].pinned), false);
 assert.deepEqual(
   (await legacySchemaDb.query("SELECT login,name,parent_name FROM users WHERE login='parent'")).rows[0],
   { login: "parent", name: "Family", parent_name: null },
@@ -87,6 +96,12 @@ await legacySchemaDb.end();
 
 const pass = "test-password";
 const initialPass = "123456aA@";
+const dayOffset = (offset) => {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+};
+const testDay = dayOffset(0);
 const migrationMemory = newDb();
 const { Pool: MigrationPool } = migrationMemory.adapters.createPg();
 const migrationDb = new MigrationPool();
@@ -116,6 +131,10 @@ assert.equal(migratedHash, Buffer.alloc(64, 8).toString("hex"));
 assert.equal(
   (await migrationDb.query("SELECT data FROM posts WHERE id=3")).rows[0].data.toString(),
   "pdf",
+);
+assert.equal(
+  Number((await migrationDb.query("SELECT score FROM posts WHERE id=3")).rows[0].score),
+  9,
 );
 assert.equal((await migrationDb.query("SELECT keys FROM vapid WHERE id=1")).rows[0].keys, "{}");
 await assert.rejects(
@@ -261,6 +280,69 @@ try {
   assert.deepEqual((await t("state", { classId: secondClass })).subjects, [
     { id: secondSubjectId, name: "Ngữ văn" },
   ]);
+  const schedule = await t("scheduleSave", {
+    classId: secondClass,
+    weekday: 1,
+    period: 1,
+    subject: "Ngữ văn",
+    startTime: "07:00",
+    endTime: "07:45",
+  });
+  assert.deepEqual((await t("state", { classId: secondClass })).timetable, [
+    {
+      id: schedule.id,
+      weekday: 1,
+      period: 1,
+      subject: "Ngữ văn",
+      start_time: "07:00",
+      end_time: "07:45",
+    },
+  ]);
+  await t("scheduleSave", {
+    classId: secondClass,
+    id: schedule.id,
+    weekday: 1,
+    period: 1,
+    subject: "Toán",
+    startTime: "07:00",
+    endTime: "07:45",
+  });
+  assert.equal(
+    (await t("state", { classId: secondClass })).timetable[0].subject,
+    "Toán",
+  );
+  await t("scheduleSave", {
+    classId: secondClass,
+    weekday: 1,
+    period: 1,
+    subject: "Toán",
+    startTime: "07:00",
+    endTime: "07:45",
+  }, 409);
+  await t("scheduleSave", {
+    classId: secondClass,
+    weekday: 8,
+    period: 1,
+    subject: "Toán",
+    startTime: "07:00",
+    endTime: "07:45",
+  }, 400);
+  await t("scheduleSave", {
+    classId: secondClass,
+    weekday: 1,
+    period: 2,
+    subject: "Toán",
+    startTime: "08:00",
+    endTime: "07:45",
+  }, 400);
+  await other("scheduleSave", {
+    classId: secondClass,
+    weekday: 1,
+    period: 2,
+    subject: "Toán",
+    startTime: "07:00",
+    endTime: "07:45",
+  }, 403);
   await other(
     "addSubject",
     { classId: secondClass, name: "Không được phép" },
@@ -279,44 +361,97 @@ try {
   await t("publish", {
     classId: secondClass,
     kind: "Thông báo",
-    day: "2026-12-25",
+    day: testDay,
     target: null,
     body: "Thông báo lớp 4B",
   });
   await t("publish", {
     classId: secondClass,
     kind: "Nhắc học tập",
-    day: "2026-12-25",
+    day: testDay,
     target: null,
     body: "Nhớ chuẩn bị bài",
   });
   await t("publish", {
     classId: secondClass,
     kind: "Điểm",
-    day: "2026-12-25",
+    day: testDay,
     target: secondStudent,
     body: "Điểm riêng",
+    score: "5,6",
     subjectId: secondSubjectId,
   });
+  const savedGrade = (await t("state", { classId: secondClass })).posts.find(
+    (entry) => entry.body === "Điểm riêng",
+  );
+  assert.equal(Number(savedGrade.score), 5.6);
+  assert.equal(savedGrade.subject_name, "Ngữ văn");
+  await t("pin", { classId: secondClass, id: savedGrade.id, pinned: true }, 400);
+  const classNotice = (await t("state", { classId: secondClass })).posts.find(
+    (entry) => entry.body === "Thông báo lớp 4B",
+  );
+  await t("pin", { classId: secondClass, id: classNotice.id, pinned: true });
+  assert.equal(
+    (await t("state", { classId: secondClass })).posts.find(
+      (entry) => entry.id === classNotice.id,
+    ).pinned,
+    true,
+  );
+  await t("pin", { classId: secondClass, id: classNotice.id, pinned: false });
+  await t("pin", { classId: secondClass, id: classNotice.id, pinned: true });
   await t("publish", {
     classId: secondClass,
     kind: "Điểm",
-    day: "2026-12-25",
+    day: testDay,
+    target: secondStudent,
+    body: "",
+    score: "9.5",
+    subjectId: secondSubjectId,
+  });
+  const scoreOnly = (await t("state", { classId: secondClass })).posts.find(
+    (entry) => Number(entry.score) === 9.5,
+  );
+  assert.ok(scoreOnly);
+  await t("edit", {
+    classId: secondClass,
+    id: scoreOnly.id,
+    body: "Đã nhập lại điểm",
+    score: "8,5",
+  });
+  const editedScore = (await t("state", { classId: secondClass })).posts.find(
+    (entry) => entry.id === scoreOnly.id,
+  );
+  assert.equal(Number(editedScore.score), 8.5);
+  assert.equal(editedScore.body, "Đã nhập lại điểm");
+  await t("publish", {
+    classId: secondClass,
+    kind: "Điểm",
+    day: testDay,
+    target: secondStudent,
+    body: "",
+    score: "10,1",
+    subjectId: secondSubjectId,
+  }, 400);
+  await t("publish", {
+    classId: secondClass,
+    kind: "Điểm",
+    day: testDay,
     target: secondStudent,
     body: "Thiếu môn",
   }, 400);
   await t("publish", {
     classId: secondClass,
     kind: "Điểm",
-    day: "2026-12-25",
+    day: testDay,
     target: secondStudent,
     body: "Môn của lớp khác",
+    score: "8,5",
     subjectId,
   }, 403);
   await t("publish", {
     classId: secondClass,
     kind: "Thông báo",
-    day: "2026-12-25",
+    day: testDay,
     target: null,
     body: "Tài liệu chung",
     filename: "guide.pdf",
@@ -334,6 +469,15 @@ try {
   const sharedState = await other("state", { classId: secondClass });
   assert.equal(sharedState.collaborator, true);
   assert.deepEqual(sharedState.students, []);
+  assert.deepEqual(sharedState.timetable.map((entry) => entry.subject), ["Toán"]);
+  await other("scheduleSave", {
+    classId: secondClass,
+    weekday: 2,
+    period: 1,
+    subject: "Không được sửa",
+    startTime: "07:00",
+    endTime: "07:45",
+  }, 403);
   assert.deepEqual(
     sharedState.posts.map((entry) => entry.body).sort(),
     ["Nhớ chuẩn bị bài", "Thông báo lớp 4B", "Tài liệu chung"],
@@ -348,7 +492,7 @@ try {
   await other("publish", {
     classId: secondClass,
     kind: "Nhắc học tập",
-    day: "2026-12-25",
+    day: testDay,
     target: null,
     body: "Tin từ giáo viên cộng tác",
   });
@@ -368,21 +512,21 @@ try {
   await other("publish", {
     classId: secondClass,
     kind: "Điểm",
-    day: "2026-12-25",
+    day: testDay,
     target: secondStudent,
     body: "Không được phép",
   }, 403);
   await other("publish", {
     classId: secondClass,
     kind: "Thông báo",
-    day: "2026-12-25",
+    day: testDay,
     target: secondStudent,
     body: "Không được gửi riêng",
   }, 403);
   await other("publish", {
     classId: secondClass,
     kind: "Thông báo",
-    day: "2026-12-25",
+    day: testDay,
     target: null,
     body: "Không gửi tệp",
     filename: "guide.pdf",
@@ -409,25 +553,52 @@ try {
     id: otherTeacherId,
   });
   await other("state", { classId: secondClass }, 403);
+  await other("pin", {
+    classId: secondClass,
+    id: classNotice.id,
+    pinned: false,
+  }, 403);
+  for (const [body, offset] of [
+    ["Nằm trong hai tuần", -13],
+    ["Quá hai tuần", -14],
+    ["Chưa đến ngày", 1],
+  ])
+    await t("publish", {
+      classId: secondClass,
+      kind: "Thông báo",
+      day: dayOffset(offset),
+      target: secondStudent,
+      body,
+    });
+  const windowPosts = (await t("state", { classId: secondClass })).posts;
+  const expiredPost = windowPosts.find((entry) => entry.body === "Quá hai tuần");
 
   await t("archiveClass", { id: secondClass });
   const archivedState = await t("state", { classId: secondClass });
   assert.equal(archivedState.archived, true);
   assert.equal(archivedState.students.length, 1);
-  assert.equal(archivedState.posts.length, 5);
+  assert.equal(archivedState.posts.length, 9);
   await t("student", { classId: secondClass, login: "blocked", name: "Blocked", pass }, 403);
   await t("publish", {
     classId: secondClass,
     kind: "Thông báo",
-    day: "2026-12-25",
+    day: testDay,
     target: null,
     body: "Không thể đăng trong lớp lưu trữ",
   }, 403);
   const family = client();
   await firstLogin(family, "0912345678");
-  assert.equal((await family("state")).archived, true);
+  const familyState = await family("state");
+  assert.equal(familyState.archived, true);
+  assert.ok(familyState.posts.some((entry) => entry.body === "Nằm trong hai tuần"));
+  assert.ok(!familyState.posts.some((entry) => entry.body === "Quá hai tuần"));
+  assert.ok(!familyState.posts.some((entry) => entry.body === "Chưa đến ngày"));
+  assert.equal(familyState.posts[0].body, "Thông báo lớp 4B");
+  await family("download", { id: expiredPost.id }, 403);
+  assert.deepEqual(familyState.timetable.map((entry) => entry.subject), ["Toán"]);
+  await family("read", { id: expiredPost.id }, 403);
   assert.equal(
-    (await family("state")).posts.find((entry) => entry.body === "Điểm riêng")
+    familyState.posts.find((entry) => entry.body === "Điểm riêng")
       .subject_name,
     "Ngữ văn",
   );
@@ -437,12 +608,33 @@ try {
   }, 403);
   await t("restoreClass", { id: secondClass });
   assert.equal((await t("state", { classId: secondClass })).archived, false);
+  await t("scheduleDelete", { classId: secondClass, id: schedule.id });
+  assert.equal((await t("state", { classId: secondClass })).timetable.length, 0);
+  for (let index = 0; index < 12; index++)
+    await t("publish", {
+      classId: secondClass,
+      kind: "Thông báo",
+      day: dayOffset(-index),
+      target: null,
+      body: `Thông báo gần đây ${index}`,
+    });
+  const recentTeacherPosts = (await t("state", { classId: secondClass })).posts;
+  assert.equal(recentTeacherPosts.length, 10);
+  assert.equal(recentTeacherPosts[0].id, classNotice.id);
+  await t("pin", { classId: secondClass, id: classNotice.id, pinned: false });
+  assert.equal(
+    (await t("state", { classId: secondClass })).posts.find(
+      (entry) => entry.id === classNotice.id,
+    ).pinned,
+    false,
+  );
 
   const post = {
     kind: "Điểm",
-    day: "2026-12-25",
+    day: testDay,
     target,
-    body: "9",
+    body: "",
+    score: "9",
     subjectId,
     filename: "test.pdf",
     file: "YWJj",
@@ -456,7 +648,7 @@ try {
   assert.equal(await a("download", { id }), "abc");
   for (const action of ["download", "read", "hide", "delete"])
     await b(action, { id }, 403);
-  await other("edit", { id, body: "8" }, 403);
+  await other("edit", { id, body: "", score: "8" }, 403);
   await a("read", { id });
   assert.deepEqual((await t("state")).posts[0].read, [target]);
   assert.equal((await a("state")).posts[0].subject_name, "Toán");
@@ -520,6 +712,17 @@ try {
     );
     await account("state", {}, 403);
   }
+  for (let index = 0; index < 11; index++)
+    await teacherAgain("publish", {
+      kind: "Thông báo",
+      day: testDay,
+      target: null,
+      body: `recent-${index}`,
+    });
+  const recentTeacherState = await teacherAgain("state");
+  assert.equal(recentTeacherState.posts.length, 10);
+  assert.ok(recentTeacherState.posts.some((entry) => entry.body === "recent-10"));
+  assert.ok(!recentTeacherState.posts.some((entry) => entry.body === "recent-0"));
   console.log("OK");
 } finally {
   if (server?.listening)

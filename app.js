@@ -288,10 +288,10 @@ async function refresh() {
   renderTools(data);
   const visibleTabs =
     data.collaborator
-      ? ["Thông báo", "Nhắc học tập"]
+      ? ["Thông báo", "Nhắc học tập", "Thời khóa biểu"]
       : data.teacher && data.canManageClass && !data.archived
-        ? [...tabs, "Học sinh", "Môn học"]
-        : tabs;
+        ? [...tabs, "Học sinh", "Môn học", "Thời khóa biểu"]
+        : [...tabs, "Thời khóa biểu"];
   visibleTabs.push("Tài khoản");
   for (const name of visibleTabs) {
     button($("#tabNav"), name, async () => {
@@ -316,6 +316,7 @@ async function refresh() {
     return renderStudents(data);
   if (tab === "Môn học" && data.canManageClass && !data.archived)
     return renderSubjects(data);
+  if (tab === "Thời khóa biểu") return renderTimetable(data);
   return renderPosts(data);
 }
 
@@ -524,6 +525,66 @@ async function installApp() {
     return;
   }
   setNotice("Mở menu trình duyệt và chọn ‘Thêm vào màn hình chính’ để cài ứng dụng.");
+}
+
+function renderTimetable(data) {
+  const weekdays = ["", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ nhật"];
+  const card = el(panel, "section", "");
+  card.className = "card class-management";
+  el(card, "h2", "Thời khóa biểu");
+  el(card, "p", "Lịch học của lớp, sắp xếp theo thứ và tiết.").className = "muted";
+  if (data.canManageClass && !data.archived) {
+    const weekdayOptions = weekdays
+      .slice(1)
+      .map((name, index) => `<option value="${index + 1}">${name}</option>`)
+      .join("");
+    const scheduleForm = form(
+      "Thêm hoặc sửa tiết học",
+      `<input type="hidden" name="id"><label>Thứ<select name="weekday" required>${weekdayOptions}</select></label><label>Tiết số<input name="period" type="number" min="1" max="12" required></label><label>Môn học<input name="subject" maxlength="80" required></label><label>Bắt đầu<input name="startTime" type="time" required></label><label>Kết thúc<input name="endTime" type="time" required></label>`,
+      "Lưu tiết học",
+      ({ id, weekday, period, subject, startTime, endTime }) =>
+        change("scheduleSave", {
+          ...(id ? { id: Number(id) } : {}),
+          weekday: Number(weekday),
+          period: Number(period),
+          subject: subject.trim(),
+          startTime,
+          endTime,
+        }),
+      { parent: card, description: "Mỗi lớp chỉ có một môn trong cùng một thứ và tiết; có thể nhập tối đa 12 tiết mỗi ngày." },
+    );
+    scheduleForm.classList.add("timetable-form");
+  }
+  const list = el(card, "div", "");
+  list.className = "class-list timetable-list";
+  if (!data.timetable.length) {
+    const empty = el(list, "div", "Chưa có tiết học trong thời khóa biểu.");
+    empty.className = "empty-state";
+    return;
+  }
+  for (const entry of data.timetable) {
+    const row = el(list, "div", "");
+    row.className = "class-row timetable-row";
+    const label = el(row, "div", "");
+    el(label, "strong", `${weekdays[entry.weekday]} · Tiết ${entry.period}`);
+    el(label, "span", `${entry.start_time}–${entry.end_time} · ${entry.subject}`);
+    if (data.canManageClass && !data.archived) {
+      button(row, "Sửa", () => {
+        scheduleForm.elements.namedItem("id").value = entry.id;
+        scheduleForm.elements.namedItem("weekday").value = entry.weekday;
+        scheduleForm.elements.namedItem("period").value = entry.period;
+        scheduleForm.elements.namedItem("subject").value = entry.subject;
+        scheduleForm.elements.namedItem("startTime").value = entry.start_time;
+        scheduleForm.elements.namedItem("endTime").value = entry.end_time;
+        scheduleForm.scrollIntoView({ behavior: "smooth", block: "center" });
+        scheduleForm.elements.namedItem("subject").focus();
+      }, false, "subtle");
+      button(row, "Xóa tiết", async () => {
+        if (confirm(`Xóa ${weekdays[entry.weekday]}, tiết ${entry.period} (${entry.subject})?`))
+          await change("scheduleDelete", { id: entry.id });
+      }, false, "subtle");
+    }
+  }
 }
 
 function renderSubjects(data) {
@@ -794,6 +855,12 @@ function renderPublishForm(data) {
   const subjectField = tab === "Điểm"
     ? '<label>Môn học<select name="subjectId" required><option value="">Chọn môn học</option></select></label>'
     : "";
+  const scoreField = tab === "Điểm"
+    ? '<label>Điểm số<input name="score" type="text" inputmode="decimal" required pattern="(?:10(?:[,.]0{1,2})?|[0-9](?:[,.][0-9]{1,2})?)" placeholder="Ví dụ: 5,6 hoặc 9,5" aria-describedby="score-help"></label><p class="help" id="score-help">Nhập điểm từ 0 đến 10; dùng dấu phẩy hoặc dấu chấm cho phần thập phân.</p>'
+    : "";
+  const contentField = tab === "Điểm"
+    ? '<label>Nội dung nhận xét (không bắt buộc)<textarea name="body" rows="4" maxlength="5000" placeholder="Nhận xét thêm về kết quả..."></textarea></label>'
+    : '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000" placeholder="Nhập thông tin chia sẻ ..."></textarea></label>';
   const attachments = data.collaborator
     ? ""
     : '<label>Đính kèm ảnh, PDF, Word hoặc Excel · tối đa 10 MB<input type="file" name="attachment" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"></label>' +
@@ -802,11 +869,12 @@ function renderPublishForm(data) {
     `Tạo ${tab.toLocaleLowerCase("vi")}`,
       recipientField +
       subjectField +
+      scoreField +
       '<label>Ngày cập nhật<input aria-label="Ngày" type="date" name="day" required></label>' +
-      '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000" placeholder="Chia sẻ thông tin với gia đình..."></textarea></label>' +
+      contentField +
       attachments,
     "Gửi thông báo",
-    async ({ recipient, subjectId, body, day, attachment }) => {
+    async ({ recipient, subjectId, score, body, day, attachment }) => {
       const fields = {
         kind: tab,
         target: data.collaborator ? null : Number(recipient) || null,
@@ -814,6 +882,7 @@ function renderPublishForm(data) {
         day,
       };
       if (tab === "Điểm") fields.subjectId = Number(subjectId);
+      if (tab === "Điểm") fields.score = score;
       if (attachment?.size) {
         if (attachment.size > 10_485_760) throw Error("Tệp vượt quá 10 MB.");
         fields.filename = attachment.name;
@@ -824,7 +893,7 @@ function renderPublishForm(data) {
     {
       description: data.collaborator
         ? "Tin này sẽ gửi đến phụ huynh của cả lớp; quyền cộng tác không bao gồm tệp đính kèm."
-        : "Chỉ phụ huynh trong lớp hoặc gia đình được chọn mới xem được nội dung.",
+        : "Chỉ phụ huynh/học sinh trong lớp được chọn mới xem được nội dung.",
     },
   );
   if (!data.collaborator) {
@@ -884,7 +953,7 @@ function renderPublishForm(data) {
 
 function renderPostCard(parent, post, data) {
   const card = el(parent, "article", "");
-  card.className = `post-card${post.hidden ? " is-hidden" : ""}`;
+  card.className = `post-card${post.hidden ? " is-hidden" : ""}${post.pinned ? " is-pinned" : ""}`;
   card.dataset.kind = post.kind;
   const audience = data.students.filter((student) => !post.target || student.id === post.target);
   const recipient = post.target
@@ -895,13 +964,22 @@ function renderPostCard(parent, post, data) {
   const metadata = el(card, "div", "");
   metadata.className = "post-meta";
   el(metadata, "span", post.day.split("-").reverse().join("/"));
+  if (post.pinned) {
+    const pinned = el(metadata, "span", "📌 Đã ghim đầu lớp");
+    pinned.className = "pill pinned-pill";
+    pinned.title = "Thông báo này đang được ghim ở đầu danh sách của lớp";
+  }
   const pill = el(metadata, "span", post.kind);
   pill.className = "pill";
-  if (post.kind === "Điểm") el(metadata, "span", post.subject_name || "Chưa phân môn");
+  if (post.kind === "Điểm") {
+    el(metadata, "span", post.subject_name || "Chưa phân môn");
+    if (post.score !== null && post.score !== undefined)
+      el(metadata, "strong", `Điểm: ${String(post.score).replace(".", ",")}`);
+  }
   el(metadata, "span", recipient);
   if (post.author_name) el(metadata, "span", `Từ ${post.author_name}`);
   if (post.hidden) el(metadata, "span", "Đã thu hồi").className = "pill";
-  el(card, "p", post.body).className = "post-body";
+  if (post.body) el(card, "p", post.body).className = "post-body";
   if (post.filename) button(card, `↓ ${post.filename}`, async () => {
     const blob = await api("download", { id: post.id });
     const url = URL.createObjectURL(blob);
@@ -918,16 +996,37 @@ function renderPostCard(parent, post, data) {
     for (const student of audience) el(detail, "div", `${post.read.includes(student.id) ? "✓ Đã xem · " : "Chưa xem · "}${student.name}`).className = "read-row";
     const actions = el(card, "div", "");
     actions.className = "post-actions";
-    button(actions, "Sửa nội dung", () => {
-      const editForm = form(
-        "Chỉnh sửa nội dung",
-        '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000"></textarea></label>',
-        "Lưu thay đổi",
-        (values) => change("edit", { id: post.id, body: values.body }),
+    if (
+      !data.archived && post.target === null &&
+      ["Thông báo", "Nhắc học tập"].includes(post.kind)
+    )
+      button(
+        actions,
+        post.pinned ? "Bỏ ghim" : "📌 Ghim lên đầu",
+        () => change("pin", { id: post.id, pinned: !post.pinned }),
+        false,
+        "subtle",
       );
-      editForm.elements.body.value = post.body;
+    button(actions, "Sửa nội dung", () => {
+      const isGrade = post.kind === "Điểm";
+      const editForm = form(
+        isGrade ? "Chỉnh sửa điểm" : "Chỉnh sửa nội dung",
+        (isGrade
+          ? '<label>Điểm số<input name="score" type="text" inputmode="decimal" required pattern="(?:10(?:[,.]0{1,2})?|[0-9](?:[,.][0-9]{1,2})?)" placeholder="Ví dụ: 5,6 hoặc 9,5"></label><label>Nội dung nhận xét (không bắt buộc)<textarea name="body" rows="4" maxlength="5000"></textarea></label>'
+          : '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000"></textarea></label>'),
+        "Lưu thay đổi",
+        (values) => change("edit", {
+          id: post.id,
+          body: values.body,
+          ...(isGrade ? { score: values.score } : {}),
+        }),
+      );
+      if (isGrade) {
+        editForm.elements.score.value = post.score == null ? "" : String(post.score).replace(".", ",");
+      }
+      editForm.elements.body.value = post.body || "";
       editForm.scrollIntoView({ behavior: "smooth", block: "center" });
-      editForm.elements.body.focus();
+      (isGrade ? editForm.elements.score : editForm.elements.body).focus();
     });
     button(actions, post.hidden ? "Đăng lại" : "Thu hồi", () => change("hide", { id: post.id }), false, "subtle");
     button(actions, "Xóa vĩnh viễn", async () => {

@@ -1,4 +1,4 @@
-const CACHE = "so-lien-lac-shell-v6";
+const CACHE = "so-lien-lac-shell-v8";
 const SHELL = ["/", "/huong-dan-cai-dat", "/app.js", "/styles.css", "/manifest.webmanifest", "/icon192.png"];
 
 self.addEventListener("install", (event) => {
@@ -37,5 +37,13 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil(self.clients.openWindow("/"));
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      const client = clients.find((entry) => {
+        const url = new URL(entry.url);
+        return url.origin === self.location.origin && url.pathname === "/";
+      });
+      return client ? client.focus() : self.clients.openWindow("/");
+    }),
+  );
 });

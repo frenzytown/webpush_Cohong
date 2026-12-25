@@ -24,6 +24,30 @@ function valid(value, maxLength = 100) {
   return typeof value === "string" && value.trim() && value.length <= maxLength;
 }
 
+function parseScore(value) {
+  if (
+    typeof value !== "string" ||
+    !/^(?:10(?:[,.]0{1,2})?|[0-9](?:[,.][0-9]{1,2})?)$/.test(value.trim())
+  )
+    return null;
+  return Number(value.trim().replace(",", "."));
+}
+
+function recentDayBounds() {
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  return [
+    new Date(today.getTime() - 13 * 86400000).toISOString().slice(0, 10),
+    today.toISOString().slice(0, 10),
+  ];
+}
+
+function isRecentDay(day) {
+  if (typeof day !== "string" || !/^\d{4}-\d\d-\d\d$/.test(day)) return false;
+  const [first, last] = recentDayBounds();
+  return day >= first && day <= last;
+}
+
 function studentIds(value) {
   check(
     Array.isArray(value) &&
@@ -340,6 +364,7 @@ export async function createApp(db, env = process.env) {
         await db.query("DELETE FROM sessions WHERE token=$1", [key]);
         cookie("");
       } else if (action === "state") {
+        const [firstRecentDay, lastRecentDay] = recentDayBounds();
         const students = canManageClass
           ? (
               await db.query(
@@ -349,22 +374,24 @@ export async function createApp(db, env = process.env) {
             ).rows
           : [];
         const postSelect =
-          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.body,posts.hidden,posts.filename,posts.subject_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
+          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.body,posts.score,posts.pinned,posts.hidden,posts.filename,posts.subject_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
         let postQuery;
         let postParams;
         if (canManageClass) {
-          postQuery = postSelect + "posts.owner=$1 ORDER BY posts.day DESC,posts.id DESC";
+          postQuery =
+            postSelect +
+            "posts.owner=$1 ORDER BY posts.pinned DESC,posts.day DESC,posts.id DESC LIMIT 10";
           postParams = [owner];
         } else if (collaborator) {
           postQuery =
             postSelect +
-            "posts.owner=$1 AND posts.target IS NULL AND posts.kind IN ('Thông báo','Nhắc học tập') AND posts.hidden=FALSE ORDER BY posts.day DESC,posts.id DESC";
+            "posts.owner=$1 AND posts.target IS NULL AND posts.kind IN ('Thông báo','Nhắc học tập') AND posts.hidden=FALSE ORDER BY posts.pinned DESC,posts.day DESC,posts.id DESC LIMIT 10";
           postParams = [owner];
         } else {
           postQuery =
             postSelect +
-            "posts.owner=$1 AND posts.hidden=FALSE AND (posts.target IS NULL OR posts.target=$2) ORDER BY posts.day DESC,posts.id DESC";
-          postParams = [owner, user.id];
+            "posts.owner=$1 AND posts.hidden=FALSE AND (posts.target IS NULL OR posts.target=$2) AND posts.day >= $3 AND posts.day <= $4 ORDER BY posts.pinned DESC,posts.day DESC,posts.id DESC";
+          postParams = [owner, user.id, firstRecentDay, lastRecentDay];
         }
         const { rows: posts } = await db.query(postQuery, postParams);
         for (const post of posts) {
@@ -406,6 +433,10 @@ export async function createApp(db, env = process.env) {
           "SELECT id,name FROM subjects WHERE class_id=$1 ORDER BY name",
           [owner],
         );
+        const { rows: timetable } = await db.query(
+          "SELECT id,weekday,period,subject,start_time,end_time FROM class_timetable WHERE class_id=$1 ORDER BY weekday,period",
+          [owner],
+        );
         const room = await db.query("SELECT name FROM users WHERE id=$1", [owner]);
         return send({
           teacher,
@@ -417,6 +448,7 @@ export async function createApp(db, env = process.env) {
           classes,
           collaborators,
           subjects,
+          timetable,
           name: user.name,
           parentName: user.parent_name,
           room: room.rows[0].name,
@@ -534,6 +566,46 @@ export async function createApp(db, env = process.env) {
           [owner, name],
         );
         return send(created[0]);
+      } else if (action === "scheduleSave") {
+        permit(teacher && canManageClass && !archived);
+        check(
+          Number.isInteger(body.weekday) && body.weekday >= 1 && body.weekday <= 7 &&
+            Number.isInteger(body.period) && body.period >= 1 && body.period <= 12 &&
+            valid(body.subject, 80) &&
+            /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(body.startTime) &&
+            /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(body.endTime) &&
+            body.startTime < body.endTime,
+          "Kiểm tra thứ, tiết học, môn và khung giờ",
+        );
+        const subject = body.subject.trim();
+        try {
+          if (body.id != null) {
+            check(Number.isInteger(body.id));
+            const { rows: updated } = await db.query(
+              "UPDATE class_timetable SET weekday=$1,period=$2,subject=$3,start_time=$4,end_time=$5 WHERE id=$6 AND class_id=$7 RETURNING id,weekday,period,subject,start_time,end_time",
+              [body.weekday, body.period, subject, body.startTime, body.endTime, body.id, owner],
+            );
+            check(updated.length, "Không tìm thấy tiết học", 404);
+            return send(updated[0]);
+          }
+          const { rows: created } = await db.query(
+            "INSERT INTO class_timetable(class_id,weekday,period,subject,start_time,end_time) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,weekday,period,subject,start_time,end_time",
+            [owner, body.weekday, body.period, subject, body.startTime, body.endTime],
+          );
+          return send(created[0]);
+        } catch (error) {
+          if (error.code === "23505")
+            check(false, "Tiết này đã có môn học trong thời khóa biểu", 409);
+          throw error;
+        }
+      } else if (action === "scheduleDelete") {
+        permit(teacher && canManageClass && !archived);
+        check(Number.isInteger(body.id));
+        const { rowCount } = await db.query(
+          "DELETE FROM class_timetable WHERE id=$1 AND class_id=$2",
+          [body.id, owner],
+        );
+        check(rowCount, "Không tìm thấy tiết học", 404);
       } else if (action === "publish") {
         permit((canManageClass || collaborator) && !archived);
         if (collaborator)
@@ -543,9 +615,18 @@ export async function createApp(db, env = process.env) {
               !body.file,
           );
         check(
-          valid(body.body, 5000) &&
-            ["Thông báo", "Nhắc học tập", "Điểm"].includes(body.kind) &&
+          ["Thông báo", "Nhắc học tập", "Điểm"].includes(body.kind) &&
             /^\d{4}-\d\d-\d\d$/.test(body.day),
+        );
+        const content = body.body ?? "";
+        const score = body.kind === "Điểm" ? parseScore(body.score) : null;
+        check(
+          body.kind === "Điểm"
+            ? typeof content === "string" && content.length <= 5000 && score !== null
+            : valid(body.body, 5000),
+          body.kind === "Điểm"
+            ? "Nhập điểm từ 0 đến 10, có thể dùng dấu phẩy hoặc dấu chấm"
+            : "Dữ liệu không hợp lệ",
         );
         if (!collaborator)
           permit(
@@ -560,7 +641,10 @@ export async function createApp(db, env = process.env) {
             [body.subjectId, owner],
           );
           permit(subject.rowCount > 0);
-        } else check(body.subjectId == null, "Chỉ thông báo điểm mới gắn môn học");
+        } else {
+          check(body.subjectId == null, "Chỉ thông báo điểm mới gắn môn học");
+          check(body.score == null, "Chỉ thông báo điểm mới có điểm số");
+        }
         const data = body.file ? Buffer.from(body.file, "base64") : null;
         if (data)
           check(
@@ -570,13 +654,14 @@ export async function createApp(db, env = process.env) {
             "Kiểm tra định dạng và dung lượng tệp",
           );
         await db.query(
-          "INSERT INTO posts(owner,target,kind,day,body,subject_id,filename,data,author) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+          "INSERT INTO posts(owner,target,kind,day,body,score,subject_id,filename,data,author) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
           [
             owner,
             body.target,
             body.kind,
             body.day,
-            body.body,
+            content,
+            score,
             body.kind === "Điểm" ? body.subjectId : null,
             data ? body.filename : null,
             data,
@@ -584,10 +669,27 @@ export async function createApp(db, env = process.env) {
           ],
         );
         await notify(owner, body.target, `${body.kind} mới từ ${user.name}`);
+      } else if (action === "pin") {
+        permit(teacher && canManageClass && !archived);
+        check(Number.isInteger(body.id) && typeof body.pinned === "boolean");
+        const { rows: posts } = await db.query(
+          "SELECT target,kind FROM posts WHERE id=$1 AND owner=$2",
+          [body.id, owner],
+        );
+        check(posts.length, "Không tìm thấy thông báo", 404);
+        check(
+          posts[0].target === null && ["Thông báo", "Nhắc học tập"].includes(posts[0].kind),
+          "Chỉ có thể ghim thông báo chung của lớp",
+        );
+        await db.query("UPDATE posts SET pinned=$1 WHERE id=$2 AND owner=$3", [
+          body.pinned,
+          body.id,
+          owner,
+        ]);
       } else {
         check(Number.isInteger(body.id));
         const post = (
-          await db.query("SELECT target,kind,hidden FROM posts WHERE id=$1 AND owner=$2", [
+          await db.query("SELECT target,kind,hidden,day FROM posts WHERE id=$1 AND owner=$2", [
             body.id,
             owner,
           ])
@@ -599,7 +701,7 @@ export async function createApp(db, env = process.env) {
                 !post.hidden &&
                 post.target === null &&
                 ["Thông báo", "Nhắc học tập"].includes(post.kind)) ||
-              (!post.hidden && (post.target === null || post.target === user.id))),
+              (!post.hidden && isRecentDay(post.day) && (post.target === null || post.target === user.id))),
         );
         if (action === "download") {
           const file = (
@@ -622,8 +724,22 @@ export async function createApp(db, env = process.env) {
           else if (action === "hide")
             await db.query("UPDATE posts SET hidden=NOT hidden WHERE id=$1", [body.id]);
           else if (action === "edit") {
-            check(valid(body.body, 5000));
-            await db.query("UPDATE posts SET body=$1 WHERE id=$2", [body.body, body.id]);
+            if (post.kind === "Điểm") {
+              const content = body.body ?? "";
+              const score = parseScore(body.score);
+              check(
+                typeof content === "string" && content.length <= 5000 && score !== null,
+                "Nhập điểm từ 0 đến 10, có thể dùng dấu phẩy hoặc dấu chấm",
+              );
+              await db.query("UPDATE posts SET body=$1,score=$2 WHERE id=$3", [
+                content,
+                score,
+                body.id,
+              ]);
+            } else {
+              check(valid(body.body, 5000));
+              await db.query("UPDATE posts SET body=$1 WHERE id=$2", [body.body, body.id]);
+            }
             await db.query("DELETE FROM reads WHERE post=$1", [body.id]);
           } else check(false);
         }

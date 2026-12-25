@@ -53,9 +53,15 @@ export async function migrateSqliteToPostgres(
         "SELECT id,owner,target,kind,day,body,hidden,filename,data FROM posts ORDER BY id",
       )
       .all();
-    for (const row of posts)
+    for (const row of posts) {
+      const legacyScore = typeof row.body === "string" ? row.body.trim() : "";
+      const score =
+        row.kind === "Điểm" &&
+        /^(?:10(?:[,.]0{1,2})?|[0-9](?:[,.][0-9]{1,2})?)$/.test(legacyScore)
+          ? Number(legacyScore.replace(",", "."))
+          : null;
       await client.query(
-        "INSERT INTO posts(id,owner,target,kind,day,body,hidden,filename,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        "INSERT INTO posts(id,owner,target,kind,day,body,score,hidden,filename,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         [
           row.id,
           row.owner,
@@ -63,11 +69,13 @@ export async function migrateSqliteToPostgres(
           row.kind,
           row.day,
           row.body,
+          score,
           Boolean(row.hidden),
           row.filename,
           row.data === null ? null : Buffer.from(row.data),
         ],
       );
+    }
 
     const reads = source.prepare("SELECT post,uid FROM reads ORDER BY post,uid").all();
     for (const row of reads)
