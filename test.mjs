@@ -1,9 +1,44 @@
 import assert from "node:assert/strict";
 import { networkInterfaces } from "node:os";
 import { DatabaseSync } from "node:sqlite";
+import { Client } from "pg";
 import { newDb } from "pg-mem";
 import { addTeacher, createApp } from "./server.mjs";
 import { migrateSqliteToPostgres } from "./migrate-sqlite.mjs";
+import { createPool } from "./database.mjs";
+
+const configPool = createPool({
+  DATABASE_URL: "postgres://urluser:urlpass@urlhost:5432/defaultdb?sslmode=require",
+  PGHOST: "aiven.example",
+  PGPORT: "23497",
+  PGUSER: "avnadmin",
+  PGDATABASE: "student",
+  PGPASSWORD: "test:password/@",
+  PGSSLMODE: "require",
+});
+const configClient = new Client(configPool.options);
+assert.deepEqual(
+  {
+    host: configClient.connectionParameters.host,
+    port: configClient.connectionParameters.port,
+    user: configClient.connectionParameters.user,
+    password: configClient.connectionParameters.password,
+    database: configClient.connectionParameters.database,
+  },
+  {
+    host: "aiven.example",
+    port: 23497,
+    user: "avnadmin",
+    password: "test:password/@",
+    database: "student",
+  },
+);
+await configClient.end();
+await configPool.end();
+assert.throws(
+  () => createPool({ PGHOST: "aiven.example", PGPORT: "invalid" }),
+  /PGPORT/,
+);
 
 const pass = "test-password";
 const migrationMemory = newDb();

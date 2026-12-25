@@ -5,10 +5,25 @@ export function createPool(env = process.env) {
   if (!env.DATABASE_URL && !env.PGHOST)
     throw new Error("Cần cấu hình DATABASE_URL hoặc PGHOST");
   let connectionString = env.DATABASE_URL;
+  const overrides = {};
+  if (env.PGHOST) overrides.host = env.PGHOST;
+  if (env.PGPORT) {
+    const port = Number(env.PGPORT);
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new Error("PGPORT phải là số nguyên từ 1 đến 65535");
+    overrides.port = port;
+  }
+  if (env.PGUSER) overrides.user = env.PGUSER;
+  if (env.PGPASSWORD) overrides.password = env.PGPASSWORD;
+  if (env.PGDATABASE) overrides.database = env.PGDATABASE;
   if (connectionString) {
     const url = new URL(connectionString);
-    if (env.PGSSLMODE && !url.searchParams.has("sslmode"))
-      url.searchParams.set("sslmode", env.PGSSLMODE);
+    if (overrides.host) url.hostname = overrides.host;
+    if (overrides.port) url.port = String(overrides.port);
+    if (overrides.user) url.username = overrides.user;
+    if (overrides.password) url.password = overrides.password;
+    if (overrides.database) url.pathname = `/${encodeURIComponent(overrides.database)}`;
+    if (env.PGSSLMODE) url.searchParams.set("sslmode", env.PGSSLMODE);
     url.searchParams.set("uselibpqcompat", "true");
     connectionString = url.toString();
   }
@@ -19,6 +34,7 @@ export function createPool(env = process.env) {
       : undefined;
   return new Pool({
     ...(connectionString ? { connectionString } : {}),
+    ...overrides,
     ...(ssl ? { ssl } : {}),
     max: Number(env.PGPOOL_MAX || 5),
     connectionTimeoutMillis: 10000,
