@@ -1,0 +1,610 @@
+const $ = (selector) => document.querySelector(selector);
+const panel = $("#panel");
+const tabs = ["Thông báo", "Nhắc học tập", "Điểm"];
+let tab = tabs[0];
+let classId = null;
+let state = null;
+let recentAccounts = [];
+let installPrompt = null;
+
+function run(fn) {
+  return async (event) => {
+    event?.preventDefault();
+    $("#error").textContent = "";
+    $("#notice").textContent = "";
+    try {
+      await fn(event);
+    } catch (error) {
+      $("#error").textContent = error.message || "Đã có lỗi xảy ra. Vui lòng thử lại.";
+      $("#error").scrollIntoView({ block: "nearest" });
+    }
+  };
+}
+
+async function api(action, fields = {}) {
+  let response;
+  try {
+    response = await fetch("/api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...fields, ...(classId ? { classId } : {}), action }),
+    });
+  } catch {
+    throw Error("Không thể kết nối máy chủ. Hãy kiểm tra mạng rồi thử lại.");
+  }
+  if (response.status === 401 && action === "state") {
+    login();
+    return null;
+  }
+  if (response.status === 401 && action !== "login") login();
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw Error(result.error || "Không thể xử lý yêu cầu. Vui lòng thử lại.");
+  }
+  return action === "download" ? response.blob() : response.json();
+}
+
+function el(parent, tag, text = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+}
+
+function button(parent, text, fn, active = false, extraClass = "") {
+  const node = el(parent, "button", text);
+  node.type = "button";
+  node.className = `button${active ? " primary" : ""}${extraClass ? " " + extraClass : ""}`;
+  node.addEventListener("click", run(fn));
+  return node;
+}
+
+function reset() {
+  for (const selector of ["#tabNav", "#tools", "#identity", "#panel", "#error", "#notice"])
+    $(selector).replaceChildren();
+}
+
+function form(title, fields, submit, fn, options = {}) {
+  const box = el(options.parent || panel, "section", "");
+  box.className = `card form-card${options.className ? " " + options.className : ""}`;
+  if (title) el(box, "h2", title);
+  if (options.description) el(box, "p", options.description).className = "help";
+  const element = el(box, "form", "");
+  element.innerHTML = fields;
+  const submitButton = el(element, "button", submit);
+  submitButton.type = "submit";
+  submitButton.className = "primary";
+  element.addEventListener("submit", run(async () => {
+    submitButton.disabled = true;
+    try {
+      await fn(Object.fromEntries(new FormData(element)));
+    } finally {
+      submitButton.disabled = false;
+    }
+  }));
+  return element;
+}
+
+function readDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(Error("Không đọc được tệp đã chọn."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function setNotice(text) {
+  $("#notice").textContent = text;
+}
+
+async function shareApp() {
+  const shareData = {
+    title: "Sổ Liên Lạc",
+    text: "Mở liên kết này để sử dụng và cài đặt Sổ Liên Lạc trên thiết bị của bạn.",
+    url: window.location.origin,
+  };
+  if (navigator.share) {
+    try {
+      await navigator.share(shareData);
+      return;
+    } catch (error) {
+      if (error.name === "AbortError") return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(shareData.url);
+    setNotice("Đã sao chép liên kết. Hãy gửi liên kết cho người muốn cài ứng dụng.");
+  } catch {
+    if (window.prompt("Sao chép liên kết để gửi cho người muốn cài ứng dụng:", shareData.url) !== null)
+      setNotice("Hãy gửi liên kết này để người nhận mở và cài ứng dụng.");
+  }
+}
+
+function login() {
+  reset();
+  state = null;
+  classId = null;
+  recentAccounts = [];
+  tab = tabs[0];
+  $("#identity").textContent = "Cập nhật mỗi ngày, đồng hành cùng con";
+  const layout = el(panel, "div", "");
+  layout.className = "login-layout";
+  const card = el(layout, "section", "");
+  card.className = "card login-card";
+  el(card, "p", "CHÀO MỪNG BẠN").className = "brand-kicker";
+  el(card, "h2", "Đăng nhập hệ thống");
+  el(card, "p", "Theo dõi thông tin học tập và kết nối với giáo viên chủ nhiệm.").className = "muted";
+  form(
+    "",
+    '<label>Số điện thoại đăng nhập<input name="login" autocomplete="username" inputmode="tel" required maxlength="50" placeholder="Nhập số điện thoại hoặc tài khoản"></label>' +
+      '<label>Mật khẩu<input name="pass" type="password" autocomplete="current-password" required maxlength="128" placeholder="Nhập mật khẩu"></label>' +
+      '<p class="help">Phụ huynh dùng số điện thoại đã được giáo viên đăng ký. Giáo viên dùng tên tài khoản được cấp.</p>',
+    "Đăng nhập",
+    async (data) => {
+      await api("login", data);
+      tab = tabs[0];
+      await refresh();
+    },
+    { parent: card, className: "login-form-card" },
+  );
+  const aside = el(layout, "aside", "");
+  aside.className = "login-aside";
+  el(aside, "span", "🏫").className = "aside-icon";
+  el(aside, "h2", "Cùng nhau chăm sóc hành trình học tập");
+  el(aside, "p", "Mọi thông tin quan trọng của lớp học được gửi trực tiếp đến gia đình.").className = "muted";
+  const list = el(aside, "ul", "");
+  list.className = "feature-list";
+  for (const text of [
+    "Nhận thông báo và lời nhắc từ giáo viên",
+    "Theo dõi điểm số, tài liệu và ngày cập nhật",
+    "Xác nhận đã xem để giáo viên yên tâm",
+  ]) {
+    const item = el(list, "li", "");
+    el(item, "b", "✓");
+    el(item, "span", text);
+  }
+  button(aside, "Cài Sổ Liên Lạc", installApp, false, "subtle");
+  button(aside, "Chia sẻ để cài đặt", shareApp, false, "subtle");
+}
+
+function renderTools(data) {
+  const tools = $("#tools");
+  if (data.teacher && data.classes.length > 1) {
+    const select = el(tools, "select", "");
+    select.className = "class-picker";
+    select.setAttribute("aria-label", "Chọn lớp đang quản lý");
+    for (const room of data.classes) {
+      const option = el(select, "option", room.name);
+      option.value = room.id;
+    }
+    select.value = String(classId ?? data.owner);
+    select.addEventListener("change", run(async () => {
+      classId = Number(select.value);
+      recentAccounts = [];
+      await refresh();
+    }));
+  }
+  if (installPrompt) button(tools, "⇩ Cài ứng dụng", installApp);
+  button(tools, "⟳ Làm mới", refresh);
+  button(tools, "Đăng xuất", async () => {
+    await api("logout");
+    login();
+  }, false, "subtle");
+}
+
+function renderWelcome(data) {
+  const card = el(panel, "section", "");
+  card.className = "welcome-card";
+  const copy = el(card, "div", "");
+  copy.className = "welcome-copy";
+  el(copy, "p", data.teacher ? "KHÔNG GIAN QUẢN LÝ LỚP" : "GÓC CỦA GIA ĐÌNH").className = "brand-kicker";
+  el(copy, "h2", data.teacher ? `Xin chào, ${data.room}` : `Xin chào gia đình ${data.name}`);
+  el(copy, "p", data.teacher ? "Chia sẻ thông tin mới nhất đến phụ huynh." : `Lớp ${data.room} · Thông tin mới nhất từ giáo viên.`);
+  const stats = el(card, "div", "");
+  stats.className = "stat-row";
+  const unread = data.posts.filter((post) => !post.read.length).length;
+  for (const [value, label] of [
+    [data.teacher ? data.students.length : data.posts.length, data.teacher ? "Học sinh" : "Tin đã nhận"],
+    [unread, data.teacher ? "Chưa xác nhận" : "Chưa xem"],
+  ]) {
+    const stat = el(stats, "div", "");
+    stat.className = "stat";
+    el(stat, "strong", String(value));
+    el(stat, "span", label);
+  }
+}
+
+async function refresh() {
+  const data = await api("state");
+  if (!data) return;
+  state = data;
+  if (data.teacher && !classId) classId = data.owner;
+  reset();
+  $("#identity").textContent = data.teacher
+    ? `${data.room} · Giáo viên`
+    : `${data.room} · Gia đình ${data.name}`;
+  renderTools(data);
+  const visibleTabs = data.teacher ? [...tabs, "Học sinh"] : tabs;
+  visibleTabs.push("Tài khoản");
+  for (const name of visibleTabs) {
+    button($("#tabNav"), name, async () => {
+      tab = name;
+      if (name !== "Học sinh") recentAccounts = [];
+      await refresh();
+    }, name === tab);
+  }
+  renderWelcome(data);
+  if (tab === "Tài khoản") return renderAccount(data);
+  if (tab === "Học sinh" && data.teacher) return renderStudents(data);
+  return renderPosts(data);
+}
+
+async function renderAccount(data) {
+  if (data.teacher) {
+    const roomForm = form(
+      "Thông tin lớp",
+      '<label>Lớp · Trường · Giáo viên<input name="name" required maxlength="100"></label>',
+      "Lưu thông tin lớp",
+      (values) => change("room", values),
+      { description: "Thông tin này hiển thị với các gia đình trong lớp." },
+    );
+    roomForm.elements.name.value = data.room;
+    form(
+      "Thêm lớp",
+      '<label>Tên lớp · Trường<input name="name" required maxlength="100" placeholder="Ví dụ: Lớp 4A · Trường Tiểu học"></label>',
+      "Tạo lớp mới",
+      async ({ name }) => {
+        const result = await api("createClass", { name });
+        classId = Number(result.id);
+        tab = "Thông báo";
+        await refresh();
+      },
+      { description: "Mỗi lớp có danh sách học sinh và sổ thông báo riêng." },
+    );
+  }
+  form(
+    "Đổi mật khẩu",
+    '<label>Mật khẩu hiện tại<input type="password" name="old" autocomplete="current-password" required maxlength="128"></label>' +
+      '<label>Mật khẩu mới<input type="password" name="pass" autocomplete="new-password" required minlength="10" maxlength="128"></label>',
+    "Cập nhật mật khẩu",
+    async (values) => {
+      await api("password", values);
+      login();
+      setNotice("Mật khẩu đã đổi. Vui lòng đăng nhập lại.");
+    },
+    { description: "Dùng mật khẩu từ 10 đến 128 ký tự." },
+  );
+  if (!data.teacher) await renderPushSettings(data);
+  const install = el(panel, "section", "");
+  install.className = "card install-card";
+  const copy = el(install, "div", "");
+  copy.className = "install-copy";
+  el(copy, "h2", "Dùng Sổ Liên Lạc như một ứng dụng");
+  el(copy, "p", "Thêm biểu tượng vào màn hình chính để mở nhanh và nhận thông báo từ giáo viên.").className = "muted";
+  button(install, "Cài ứng dụng", installApp, true);
+  button(install, "Chia sẻ để cài đặt", shareApp);
+  const help = el(install, "p", "");
+  help.className = "help install-help";
+  help.hidden = true;
+  help.textContent = "Trên điện thoại, mở menu của trình duyệt rồi chọn ‘Thêm vào màn hình chính’ hoặc ‘Cài đặt ứng dụng’.";
+}
+
+async function renderPushSettings(data) {
+  const card = el(panel, "section", "");
+  card.className = "card install-card";
+  const copy = el(card, "div", "");
+  copy.className = "install-copy";
+  el(copy, "h2", "Thông báo trên thiết bị");
+  el(copy, "p", "Nhận thông báo khi giáo viên gửi nội dung mới cho gia đình.").className = "muted";
+  if (!data.publicKey || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+    el(card, "p", "Thông báo đẩy hiện không được hỗ trợ trên thiết bị hoặc trình duyệt này.").className = "help";
+    return;
+  }
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    const control = button(card, subscription ? "Tắt thông báo" : "Bật thông báo", () => togglePush(data.publicKey, subscription), !subscription);
+    control.setAttribute("aria-label", subscription ? "Tắt thông báo trên thiết bị này" : "Bật thông báo trên thiết bị này");
+  } catch {
+    el(card, "p", "Không thể kiểm tra cài đặt thông báo trên thiết bị này.").className = "help";
+  }
+}
+
+function decodeKey(value) {
+  const padded = value + "=".repeat((4 - (value.length % 4)) % 4);
+  const raw = atob(padded.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (char) => char.charCodeAt(0));
+}
+
+async function togglePush(publicKey, subscription) {
+  const registration = await navigator.serviceWorker.register("/sw.js");
+  const current = subscription || await registration.pushManager.getSubscription();
+  if (current) {
+    await api("unsubscribe", { endpoint: current.endpoint });
+    await current.unsubscribe();
+    setNotice("Đã tắt thông báo trên thiết bị này.");
+  } else {
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") throw Error("Bạn chưa cấp quyền gửi thông báo cho trình duyệt.");
+    const created = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: decodeKey(publicKey),
+    });
+    try {
+      await api("subscribe", { subscription: created.toJSON() });
+    } catch (error) {
+      await created.unsubscribe();
+      throw error;
+    }
+    setNotice("Đã bật thông báo trên thiết bị này.");
+  }
+  await refresh();
+}
+
+async function installApp() {
+  if (installPrompt) {
+    await installPrompt.prompt();
+    installPrompt = null;
+    await refresh();
+    return;
+  }
+  const help = document.querySelector(".install-help");
+  if (help) {
+    help.hidden = !help.hidden;
+    return;
+  }
+  setNotice("Mở menu trình duyệt và chọn ‘Thêm vào màn hình chính’ để cài ứng dụng.");
+}
+
+function renderStudents(data) {
+  form(
+    "Thêm học sinh và tài khoản gia đình",
+    '<label>Họ tên học sinh<input name="name" required maxlength="100" placeholder="Nguyễn Minh An"></label>' +
+      '<label>Số điện thoại hoặc tên đăng nhập<input name="login" required maxlength="50" autocomplete="off" placeholder="Số điện thoại của phụ huynh"></label>' +
+      '<label>Mật khẩu ban đầu<input name="pass" type="password" required minlength="10" maxlength="128" autocomplete="new-password"></label>',
+    "Thêm học sinh",
+    (values) => change("student", values),
+    { description: "Mỗi gia đình dùng một tài khoản riêng. Chia sẻ mật khẩu qua kênh riêng và nhắc phụ huynh đổi mật khẩu sau khi đăng nhập." },
+  );
+  const importForm = form(
+    "Nhập danh sách học sinh",
+    '<label>Dán bảng tên và số điện thoại<textarea name="text" rows="5" placeholder="Họ tên\tSố điện thoại\nNguyễn Minh An\t0912345678"></textarea></label>' +
+      '<label>Hoặc chọn bảng tính Excel (.xlsx)<input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>' +
+      '<p class="file-note">Tệp tối đa 1 MB. Bảng cần có cột họ tên và số điện thoại; có thể dán trực tiếp từ Excel. Hệ thống tạo mật khẩu tạm cho từng gia đình.</p>',
+    "Nhập và tạo tài khoản",
+    async () => {
+      const text = importForm.elements.text.value.trim();
+      const file = importForm.elements.file.files[0];
+      if (!text && !file) throw Error("Hãy dán danh sách hoặc chọn tệp Excel.");
+      const fields = {};
+      if (text) fields.text = text;
+      if (file) {
+        if (!/\.xlsx$/i.test(file.name)) throw Error("Chỉ hỗ trợ tệp Excel .xlsx.");
+        if (file.size > 1_000_000) throw Error("Tệp Excel vượt quá 1 MB.");
+        fields.file = (await readDataUrl(file)).split(",")[1];
+      }
+      const result = await api("import", fields);
+      recentAccounts = result.accounts;
+      await refresh();
+    },
+    { description: "Mỗi lần nhập tối đa 60 học sinh. Số điện thoại 9 hoặc 10 chữ số được dùng làm tên đăng nhập." },
+  );
+  if (recentAccounts.length) renderImportResults(recentAccounts);
+  const heading = el(panel, "section", "");
+  heading.className = "card toolbar-card";
+  const title = el(heading, "div", "");
+  title.className = "section-heading";
+  el(title, "h2", `Danh sách học sinh · ${data.students.length}`);
+  const search = el(heading, "input", "");
+  search.type = "search";
+  search.placeholder = "Tìm theo tên hoặc số điện thoại";
+  search.setAttribute("aria-label", "Tìm học sinh");
+  const list = el(panel, "div", "");
+  list.className = "student-list";
+  const draw = () => {
+    list.replaceChildren();
+    const query = search.value.trim().toLocaleLowerCase("vi");
+    const visible = data.students.filter((student) => `${student.name} ${student.login}`.toLocaleLowerCase("vi").includes(query));
+    if (!visible.length) {
+      const empty = el(list, "div", "");
+      empty.className = "empty-state";
+      el(empty, "span", "🔎");
+      el(empty, "p", query ? "Không tìm thấy học sinh phù hợp." : "Lớp chưa có học sinh nào.");
+      return;
+    }
+    for (const student of visible) {
+      const card = el(list, "article", "");
+      card.className = "student-card";
+      const row = el(card, "div", "");
+      row.className = "student-head";
+      el(row, "span", student.name.trim().charAt(0).toUpperCase() || "H").className = "student-avatar";
+      const info = el(row, "div", "");
+      info.className = "student-info";
+      el(info, "strong", student.name);
+      el(info, "span", `Tài khoản gia đình · ${student.login}`);
+      button(card, "Cấp lại mật khẩu", () => {
+        const resetForm = form(
+          `Cấp lại mật khẩu · ${student.name}`,
+          '<label>Mật khẩu mới<input name="pass" type="password" required minlength="10" maxlength="128" autocomplete="new-password"></label>',
+          "Lưu và kết thúc các phiên cũ",
+          (values) => change("reset", { ...values, id: student.id }),
+          { description: "Gia đình sẽ cần đăng nhập lại bằng mật khẩu mới." },
+        );
+        resetForm.elements.pass.focus();
+      });
+    }
+  };
+  search.addEventListener("input", draw);
+  draw();
+}
+
+function renderImportResults(accounts) {
+  const card = el(panel, "section", "");
+  card.className = "card credentials-card";
+  el(card, "h2", "Tài khoản đã tạo");
+  el(card, "p", "Hãy lưu hoặc sao chép thông tin này ngay. Mật khẩu tạm chỉ được hiển thị lần này; gửi riêng cho từng gia đình.").className = "help";
+  const area = el(card, "textarea", accounts.join("\n"));
+  area.readOnly = true;
+  area.setAttribute("aria-label", "Danh sách tài khoản và mật khẩu tạm");
+  button(card, "Sao chép danh sách", async () => {
+    await navigator.clipboard.writeText(area.value);
+    setNotice("Đã sao chép danh sách tài khoản.");
+  }, true);
+}
+
+function renderPosts(data) {
+  if (data.teacher) renderPublishForm(data);
+  const toolbar = el(panel, "section", "");
+  toolbar.className = "card toolbar-card";
+  const heading = el(toolbar, "div", "");
+  heading.className = "section-heading";
+  el(heading, "div", "");
+  const title = el(heading.firstChild, "h2", tab);
+  const visible = data.posts.filter((post) => post.kind === tab);
+  el(heading.firstChild, "p", `${visible.length} nội dung${visible.length === 1 ? "" : ""}`).className = "muted";
+  const search = el(toolbar, "input", "");
+  search.type = "search";
+  search.placeholder = "Tìm nội dung hoặc học sinh";
+  search.setAttribute("aria-label", "Tìm trong nội dung");
+  const list = el(panel, "div", "");
+  list.className = "post-list";
+  const draw = () => {
+    list.replaceChildren();
+    const query = search.value.trim().toLocaleLowerCase("vi");
+    const filtered = visible.filter((post) => {
+      const recipient = data.students.find((student) => student.id === post.target)?.name || "";
+      return `${post.body} ${post.filename || ""} ${recipient}`.toLocaleLowerCase("vi").includes(query);
+    });
+    title.textContent = tab;
+    heading.firstChild.querySelector("p").textContent = `${filtered.length} nội dung`;
+    if (!filtered.length) {
+      const empty = el(list, "div", "");
+      empty.className = "empty-state";
+      el(empty, "span", query ? "🔎" : "📭");
+      el(empty, "p", query ? "Không tìm thấy nội dung phù hợp." : "Chưa có nội dung trong mục này.");
+      return;
+    }
+    for (const post of filtered) renderPostCard(list, post, data);
+  };
+  search.addEventListener("input", draw);
+  draw();
+}
+
+function renderPublishForm(data) {
+  const publishForm = form(
+    `Tạo ${tab.toLocaleLowerCase("vi")}`,
+      `<label>${tab === "Điểm" ? "Học sinh" : "Gửi đến"}<select name="recipient" required></select></label>` +
+      '<label>Ngày cập nhật<input aria-label="Ngày" type="date" name="day" required></label>' +
+      '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000" placeholder="Chia sẻ thông tin với gia đình..."></textarea></label>' +
+      '<label>Đính kèm ảnh, PDF, Word hoặc Excel · tối đa 10 MB<input type="file" name="attachment" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"></label>' +
+      '<p class="file-note">Ảnh bài tập viết tay có thể được nhận dạng để chèn nội dung vào thông báo. Tệp được gửi kèm để phụ huynh tải xuống.</p>',
+    "Gửi cho phụ huynh",
+    async ({ recipient, body, day, attachment }) => {
+      const fields = { kind: tab, target: Number(recipient) || null, body, day };
+      if (attachment?.size) {
+        if (attachment.size > 10_485_760) throw Error("Tệp vượt quá 10 MB.");
+        fields.filename = attachment.name;
+        fields.file = (await readDataUrl(attachment)).split(",")[1];
+      }
+      await change("publish", fields);
+    },
+    { description: "Chỉ phụ huynh trong lớp hoặc gia đình được chọn mới xem được nội dung." },
+  );
+  if (tab !== "Điểm") publishForm.elements.recipient.add(new Option("Cả lớp", "0"));
+  for (const student of data.students) publishForm.elements.recipient.add(new Option(student.name, String(student.id)));
+  publishForm.elements.day.value = new Date().toLocaleDateString("sv-SE");
+  const ocrButton = el(publishForm, "button", "✦ Nhận dạng chữ viết tay trong ảnh");
+  ocrButton.type = "button";
+  ocrButton.className = "button subtle";
+  ocrButton.disabled = true;
+  const status = el(publishForm, "p", "Chọn tệp PNG hoặc JPG để bật nhận dạng.");
+  status.className = "form-status";
+  status.setAttribute("role", "status");
+  publishForm.elements.attachment.addEventListener("change", () => {
+    const file = publishForm.elements.attachment.files[0];
+    const image = file && ["image/png", "image/jpeg"].includes(file.type);
+    ocrButton.disabled = !image;
+    status.textContent = image ? "Ảnh đã sẵn sàng để nhận dạng." : "Chọn tệp PNG hoặc JPG để bật nhận dạng.";
+  });
+  ocrButton.addEventListener("click", run(async () => {
+    const file = publishForm.elements.attachment.files[0];
+    if (!file || !["image/png", "image/jpeg"].includes(file.type)) throw Error("Hãy chọn ảnh PNG hoặc JPG trước.");
+    ocrButton.disabled = true;
+    status.textContent = "Đang đọc chữ trong ảnh…";
+    try {
+      const { text } = await api("recognize", { file: await readDataUrl(file) });
+      const body = publishForm.elements.body;
+      body.value = `${body.value.trim()}${body.value.trim() ? "\n" : ""}${text}`.slice(0, 5000);
+      status.textContent = text.length > 5000 ? "Đã chèn tối đa 5.000 ký tự; hãy kiểm tra lại nội dung." : "Đã chèn nội dung nhận dạng. Vui lòng đọc soát trước khi gửi.";
+      body.focus();
+    } finally {
+      ocrButton.disabled = false;
+    }
+  }));
+}
+
+function renderPostCard(parent, post, data) {
+  const card = el(parent, "article", "");
+  card.className = `post-card${post.hidden ? " is-hidden" : ""}`;
+  card.dataset.kind = post.kind;
+  const audience = data.students.filter((student) => !post.target || student.id === post.target);
+  const recipient = post.target ? audience[0]?.name || "Tin riêng" : "Cả lớp";
+  const metadata = el(card, "div", "");
+  metadata.className = "post-meta";
+  el(metadata, "span", post.day.split("-").reverse().join("/"));
+  const pill = el(metadata, "span", post.kind);
+  pill.className = "pill";
+  el(metadata, "span", recipient);
+  if (post.hidden) el(metadata, "span", "Đã thu hồi").className = "pill";
+  el(card, "p", post.body).className = "post-body";
+  if (post.filename) button(card, `↓ ${post.filename}`, async () => {
+    const blob = await api("download", { id: post.id });
+    const url = URL.createObjectURL(blob);
+    const link = el(document.body, "a", "");
+    link.href = url;
+    link.download = post.filename;
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }, false, "subtle");
+  if (data.teacher) {
+    const detail = el(card, "details", "");
+    el(detail, "summary", `${post.read.length}/${audience.length} gia đình đã xem`);
+    for (const student of audience) el(detail, "div", `${post.read.includes(student.id) ? "✓ Đã xem · " : "Chưa xem · "}${student.name}`).className = "read-row";
+    const actions = el(card, "div", "");
+    actions.className = "post-actions";
+    button(actions, "Sửa nội dung", () => {
+      const editForm = form(
+        "Chỉnh sửa nội dung",
+        '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000"></textarea></label>',
+        "Lưu thay đổi",
+        (values) => change("edit", { id: post.id, body: values.body }),
+      );
+      editForm.elements.body.value = post.body;
+      editForm.scrollIntoView({ behavior: "smooth", block: "center" });
+      editForm.elements.body.focus();
+    });
+    button(actions, post.hidden ? "Đăng lại" : "Thu hồi", () => change("hide", { id: post.id }), false, "subtle");
+    button(actions, "Xóa vĩnh viễn", async () => {
+      if (confirm("Xóa vĩnh viễn nội dung này? Thao tác này không thể hoàn tác.")) await change("delete", { id: post.id });
+    }, false, "subtle");
+  } else if (post.read.length) {
+    el(card, "p", "✓ Gia đình đã xác nhận đã xem").className = "help";
+  } else {
+    button(card, "✓ Xác nhận đã xem", () => change("read", { id: post.id }), true);
+  }
+}
+
+async function change(action, data) {
+  await api(action, data);
+  await refresh();
+}
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  if (state) refresh();
+});
+run(refresh)();

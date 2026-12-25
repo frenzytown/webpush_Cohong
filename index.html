@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b2248" />
+    <meta name="description" content="Kết nối giáo viên và gia đình, cập nhật thông báo học tập an toàn." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Sổ Liên Lạc" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon192.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/icon192.png" />
+    <link rel="stylesheet" href="/styles.css" />
+    <title>Sổ Liên Lạc</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">📖</div>
+          <div class="brand-copy">
+            <p class="brand-kicker">KẾT NỐI NHÀ TRƯỜNG &amp; GIA ĐÌNH</p>
+            <h1>Sổ Liên Lạc</h1>
+            <p id="identity" class="identity">Cập nhật mỗi ngày, đồng hành cùng con</p>
+          </div>
+        </div>
+        <div id="tools" class="header-actions" aria-label="Tài khoản và thao tác"></div>
+      </header>
+      <nav id="tabNav" class="tabs" aria-label="Điều hướng chính"></nav>
+      <main id="main">
+        <p id="error" class="alert" role="alert" aria-live="assertive"></p>
+        <p id="notice" class="notice" role="status" aria-live="polite"></p>
+        <div id="panel"></div>
+      </main>
+      <footer class="site-footer">
+        <span>Sổ Liên Lạc</span>
+        <span>Thông tin học tập được chia sẻ an toàn giữa giáo viên và gia đình.</span>
+      </footer>
+    </div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

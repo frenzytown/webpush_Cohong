@@ -1,0 +1,6 @@
+school.sqlite*
+node_modules/
+.env
+.env.*
+*.pem
+.idea/
