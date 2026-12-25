@@ -10,6 +10,8 @@
 
 Giáo viên có thể ẩn học sinh khỏi danh sách đang hoạt động rồi lọc danh sách **Đã ẩn** để hiện lại; thao tác này không xóa tài khoản, bài đăng hay lịch sử. Danh sách hỗ trợ phân tổ và lọc theo tổ. Phụ huynh đăng nhập có thể tự cập nhật tên hiển thị và thông tin liên hệ tùy chọn trong mục **Tài khoản**; quản trị viên xem được liên hệ, còn giáo viên lớp xem được khi vai trò được cấp quyền **Xem liên hệ gia đình trong lớp**.
 
+Lớp là bản ghi riêng trong bảng `classes`, không còn được tạo như người dùng giả trong `users`. Giáo viên xem và quản lý danh sách lớp mình phụ trách trong mục **Tài khoản**, có thể tạo lớp và đổi tên lớp; quản trị viên có thể tạo lớp, chọn hoặc đổi giáo viên phụ trách. Cập nhật schema tự chuyển liên kết lớp cũ sang cấu trúc mới khi ứng dụng khởi động.
+
 Thời khóa biểu được sửa trong popup, chỉ chọn môn đã đăng ký; thời gian bắt đầu/kết thúc không bắt buộc và có thể lưu giáo viên phụ trách từng tiết. Học sinh/gia đình chỉ xem lịch. Trong **Tài khoản**, chủ lớp có thể lưu trữ/khôi phục lớp; lưu trữ không xóa dữ liệu, phụ huynh vẫn xem được lịch sử và lớp cần được khôi phục trước khi gửi nội dung mới. Chủ lớp cũng có thể thêm giáo viên cộng tác bằng tên đăng nhập và gỡ quyền khi cần. Cộng tác viên chỉ xem được thông báo/nhắc học tập chung và có thể gửi các loại tin đó cho phụ huynh cả lớp; họ không xem danh sách học sinh, điểm, tin riêng hoặc gửi tệp. Phụ huynh nhận push nếu đã cho phép thông báo trên thiết bị.
 
 Các loại tài khoản là **Giáo viên**, **Quản trị**, **Học sinh/Phụ huynh** và **Ban phụ huynh**. Quản trị có toàn quyền; trong **Tài khoản**, quản trị cấu hình quyền theo từng loại tài khoản bằng các quyền chức năng. Ban phụ huynh được gán vào một lớp và mặc định có thể xem lịch/thông báo, tạo thông báo chung; chỉ bật thêm quyền khi cần. Không cấp quyền xem/sửa dữ liệu học sinh nếu không cần thiết.
@@ -20,7 +22,7 @@ Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Mật kh�
 
 ## Deploy Render (ứng dụng) + Aiven (database)
 
-Render Free có thể host ứng dụng công khai, còn dữ liệu tiếp tục nằm trong PostgreSQL Aiven đã thiết lập. Gói miễn phí chỉ áp dụng cho host Render; phí/quota Aiven vẫn áp dụng. Không tạo Neon hoặc chuyển `school.sqlite`/dữ liệu cũ; database mới của ứng dụng cần tài khoản giáo viên mới.
+Render Free có thể host ứng dụng công khai.u tiếp tục nằm trong PostgreSQL Aiven đã thiết lập. Gói miễn phí chỉ áp dụng cho host Render; phí/quota Aiven vẫn áp dụng. Không tạo Neon hoặc chuyển `school.sqlite`/dữ liệu cũ; database mới của ứng dụng cần tài khoản giáo viên mới.
 
 1. Xác nhận PostgreSQL Aiven đang hoạt động và database đích (dự kiến `student`) đã tồn tại. Ứng dụng tự tạo bảng nhưng không tự tạo database. Nếu mật khẩu Aiven từng bị chia sẻ qua chat, hãy đổi mật khẩu trước khi triển khai.
 2. Kết nối repository GitHub với Render, tạo **Web Service** từ nhánh `main`, chọn **Docker** và Dockerfile ở thư mục gốc. Dockerfile dùng Node.js 24, lắng nghe `PORT` (mặc định `3000`) và không đóng gói SQLite, `.env` hoặc chứng chỉ.

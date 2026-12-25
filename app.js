@@ -238,7 +238,7 @@ function renderTools(data) {
       const option = el(
         select,
         "option",
-        `${room.name}${room.archived ? " · Lưu trữ" : ""}${room.shared ? " · Cộng tác" : ""}`,
+        `${room.name}${room.teacher_name ? ` · ${room.teacher_name}` : ""}${room.archived ? " · Lưu trữ" : ""}${room.shared ? " · Cộng tác" : ""}`,
       );
       option.value = room.id;
     }
@@ -362,7 +362,32 @@ function renderClassManagement(data) {
     row.className = "class-row";
     const label = el(row, "div", "");
     el(label, "strong", room.name);
+    if (room.teacher_name) el(label, "span", ` · ${room.teacher_name}`).className = "muted";
     if (room.archived) el(label, "span", "Đã lưu trữ").className = "pill";
+    if (data.role === "admin") {
+      const teacherSelect = el(row, "select", "");
+      teacherSelect.setAttribute("aria-label", `Giáo viên phụ trách ${room.name}`);
+      const emptyTeacher = el(teacherSelect, "option", "Chọn giáo viên");
+      emptyTeacher.value = "";
+      for (const teacher of data.teachers) {
+        const option = el(teacherSelect, "option", teacher.name);
+        option.value = teacher.id;
+      }
+      teacherSelect.value = room.teacher_id == null ? "" : String(room.teacher_id);
+      button(row, "Lưu phụ trách", async () => {
+        if (!teacherSelect.value) return setNotice("Hãy chọn giáo viên phụ trách.");
+        await api("assignClassTeacher", { id: room.id, teacherId: Number(teacherSelect.value) });
+        await refresh();
+        setNotice("Đã cập nhật giáo viên phụ trách lớp.");
+      }, false, "subtle");
+    }
+    if (!room.archived) button(row, "Đổi tên", async () => {
+      const name = prompt("Tên lớp mới:", room.name)?.trim();
+      if (!name || name === room.name) return;
+      await api("renameClass", { id: room.id, name });
+      await refresh();
+      setNotice("Đã cập nhật tên lớp.");
+    }, false, "subtle");
     button(row, room.archived ? "Khôi phục lớp" : "Lưu trữ lớp", async () => {
       if (
         !room.archived &&
@@ -580,12 +605,16 @@ async function renderAccount(data) {
         { description: "Thông tin này hiển thị với các gia đình trong lớp." },
       );
       roomForm.elements.name.value = data.room;
-      form(
+      const fields = '<label>Tên lớp · Trường<input name="name" required maxlength="100" placeholder="Ví dụ: Lớp 4A · Trường Tiểu học"></label>' +
+        (data.role === "admin"
+          ? '<label>Giáo viên phụ trách<select name="teacherId" required><option value="">Chọn giáo viên</option></select></label>'
+          : "");
+      const classForm = form(
         "Thêm lớp",
-        '<label>Tên lớp · Trường<input name="name" required maxlength="100" placeholder="Ví dụ: Lớp 4A · Trường Tiểu học"></label>',
+        fields,
         "Tạo lớp mới",
-        async ({ name }) => {
-          const result = await api("createClass", { name });
+        async ({ name, teacherId }) => {
+          const result = await api("createClass", { name, ...(teacherId ? { teacherId: Number(teacherId) } : {}) });
           classId = Number(result.id);
           tab = "Thông báo";
           await refresh();
@@ -593,6 +622,14 @@ async function renderAccount(data) {
         },
         { description: "Mỗi lớp có danh sách học sinh và sổ thông báo riêng." },
       );
+      if (data.role === "admin") {
+        const teacherSelect = classForm.elements.namedItem("teacherId");
+        for (const teacher of data.teachers) {
+          const option = el(teacherSelect, "option", teacher.name);
+          option.value = teacher.id;
+        }
+        if (!data.teachers.length) classForm.querySelector("button[type=submit]").disabled = true;
+      }
     }
     renderClassManagement(data);
   } else if (data.collaborator) {
