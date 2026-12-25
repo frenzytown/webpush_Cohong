@@ -48,13 +48,13 @@ Render --> AivenPostgreSQL
 
 # Delivery Steps
 
-### * Step 1: Chuẩn bị và xuất bản mã nguồn lên GitHub
+### ✓ Step 1: Chuẩn bị và xuất bản mã nguồn lên GitHub
 Nhánh `main` có phiên bản đã được xác nhận để Render lấy làm nguồn deploy.
 - Rà soát thay đổi hiện có trong `README.md`, `database.mjs` và `test.mjs`; chỉ đưa lên các thay đổi người dùng chấp thuận.
 - Dùng Node.js 24+ để chạy `npm test` và kiểm tra cấu hình Docker; hiện môi trường chưa có Node 24 khả dụng và chưa có GitHub credentials.
 - Người dùng push phiên bản đã xác nhận lên `origin/main` sau khi đăng nhập GitHub cục bộ; không đưa `school.sqlite`, `.env`, chứng chỉ hoặc secrets vào Git.
 
-###   Step 2: Tạo Render Web Service từ repository
+### * Step 2: Tạo Render Web Service từ repository
 Render có một Web Service dùng Dockerfile ở thư mục gốc và bắt đầu build từ `main`.
 - Trong Render Dashboard, chọn **New + → Web Service**, kết nối repository `frenzytown/webpush_Cohong` và chọn nhánh `main`.
 - Chọn **Docker** làm runtime, đặt Dockerfile path là `./Dockerfile` và root directory là thư mục gốc; để container sử dụng lệnh mặc định từ Dockerfile và port `3000`.
