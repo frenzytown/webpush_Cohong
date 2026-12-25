@@ -54,13 +54,13 @@ Nhánh `main` có phiên bản đã được xác nhận để Render lấy làm
 - Dùng Node.js 24+ để chạy `npm test` và kiểm tra cấu hình Docker; hiện môi trường chưa có Node 24 khả dụng và chưa có GitHub credentials.
 - Người dùng push phiên bản đã xác nhận lên `origin/main` sau khi đăng nhập GitHub cục bộ; không đưa `school.sqlite`, `.env`, chứng chỉ hoặc secrets vào Git.
 
-### * Step 2: Tạo Render Web Service từ repository
+### ✓ Step 2: Tạo Render Web Service từ repository
 Render có một Web Service dùng Dockerfile ở thư mục gốc và bắt đầu build từ `main`.
 - Trong Render Dashboard, chọn **New + → Web Service**, kết nối repository `frenzytown/webpush_Cohong` và chọn nhánh `main`.
 - Chọn **Docker** làm runtime, đặt Dockerfile path là `./Dockerfile` và root directory là thư mục gốc; để container sử dụng lệnh mặc định từ Dockerfile và port `3000`.
 - Chờ build/deploy hoàn tất để Render cấp domain HTTPS; chưa công khai thông tin bí mật khi thao tác.
 
-###   Step 3: Cấu hình kết nối Aiven và origin HTTPS
+### * Step 3: Cấu hình kết nối Aiven và origin HTTPS
 Render khởi chạy ứng dụng với secret kết nối tới đúng PostgreSQL Aiven và origin public được cho phép.
 - Xác nhận PostgreSQL Aiven đang hoạt động và database đích (dự kiến `student`) tồn tại; đổi mật khẩu nếu thông tin cũ từng bị lộ.
 - Trong Render **Environment**, thêm `DATABASE_URL` làm secret với connection string Aiven trỏ tới database đích và giữ cấu hình TLS; chỉ đặt `PGDATABASE` riêng nếu URL chưa trỏ đúng database.

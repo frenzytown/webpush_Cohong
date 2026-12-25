@@ -9,7 +9,7 @@ import { createPool } from "./database.mjs";
 
 const configPool = createPool({
   DATABASE_URL: "postgres://urluser:urlpass@urlhost:5432/defaultdb?sslmode=require",
-  PGHOST: "aiven.example",
+  PGHOST: "apg-1fdb9500-minior-docment.b.aivencloud.com",
   PGPORT: "23497",
   PGUSER: "avnadmin",
   PGDATABASE: "student",
