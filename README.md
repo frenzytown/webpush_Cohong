@@ -6,11 +6,13 @@
 
 1. Cài dependencies bằng `npm ci`.
 2. Cấu hình `DATABASE_URL` trỏ tới PostgreSQL rồi chạy `npm start`; máy chủ lắng nghe trên `0.0.0.0` và cổng `PORT` (mặc định `3000`).
-3. Tạo giáo viên bằng `DATABASE_URL=... bash teacher.sh`; mật khẩu ban đầu là `123456aA@` và giáo viên buộc đổi ở lần đăng nhập đầu tiên. Tài khoản gia đình tạo thủ công hoặc nhập danh sách cũng dùng mật khẩu này và phải đổi ngay lần đầu đăng nhập.
+3. Tạo quản trị viên đầu tiên bằng `bash admin.sh` và tài khoản giáo viên bằng `bash teacher.sh`; cả hai lệnh dùng kết nối database trong môi trường hiện tại. Mật khẩu ban đầu là `123456aA@` và tài khoản phải đổi ở lần đăng nhập đầu tiên. Quản trị viên có thể tạo giáo viên và tài khoản ban phụ huynh trong mục **Tài khoản**; tài khoản gia đình được tạo từ danh sách học sinh.
 
-Giáo viên có thể ẩn học sinh khỏi danh sách đang hoạt động rồi lọc danh sách **Đã ẩn** để hiện lại; thao tác này không xóa tài khoản, bài đăng hay lịch sử. Phụ huynh đăng nhập có thể tự cập nhật tên hiển thị trong mục **Tài khoản**; tên này được lưu riêng theo tài khoản gia đình.
+Giáo viên có thể ẩn học sinh khỏi danh sách đang hoạt động rồi lọc danh sách **Đã ẩn** để hiện lại; thao tác này không xóa tài khoản, bài đăng hay lịch sử. Danh sách hỗ trợ phân tổ và lọc theo tổ. Phụ huynh đăng nhập có thể tự cập nhật tên hiển thị và thông tin liên hệ tùy chọn trong mục **Tài khoản**; quản trị viên xem được liên hệ, còn giáo viên lớp xem được khi vai trò được cấp quyền **Xem liên hệ gia đình trong lớp**.
 
-Trong **Tài khoản**, chủ lớp có thể lưu trữ/khôi phục lớp; lưu trữ không xóa dữ liệu, phụ huynh vẫn xem được lịch sử và lớp cần được khôi phục trước khi gửi nội dung mới. Chủ lớp cũng có thể thêm giáo viên cộng tác bằng tên đăng nhập và gỡ quyền khi cần. Cộng tác viên chỉ xem được thông báo/nhắc học tập chung và có thể gửi các loại tin đó cho phụ huynh cả lớp; họ không xem danh sách học sinh, điểm, tin riêng hoặc gửi tệp. Phụ huynh nhận push nếu đã cho phép thông báo trên thiết bị.
+Thời khóa biểu được sửa trong popup, chỉ chọn môn đã đăng ký; thời gian bắt đầu/kết thúc không bắt buộc và có thể lưu giáo viên phụ trách từng tiết. Học sinh/gia đình chỉ xem lịch. Trong **Tài khoản**, chủ lớp có thể lưu trữ/khôi phục lớp; lưu trữ không xóa dữ liệu, phụ huynh vẫn xem được lịch sử và lớp cần được khôi phục trước khi gửi nội dung mới. Chủ lớp cũng có thể thêm giáo viên cộng tác bằng tên đăng nhập và gỡ quyền khi cần. Cộng tác viên chỉ xem được thông báo/nhắc học tập chung và có thể gửi các loại tin đó cho phụ huynh cả lớp; họ không xem danh sách học sinh, điểm, tin riêng hoặc gửi tệp. Phụ huynh nhận push nếu đã cho phép thông báo trên thiết bị.
+
+Các loại tài khoản là **Giáo viên**, **Quản trị**, **Học sinh/Phụ huynh** và **Ban phụ huynh**. Quản trị có toàn quyền; trong **Tài khoản**, quản trị cấu hình quyền theo từng loại tài khoản bằng các quyền chức năng. Ban phụ huynh được gán vào một lớp và mặc định có thể xem lịch/thông báo, tạo thông báo chung; chỉ bật thêm quyền khi cần. Không cấp quyền xem/sửa dữ liệu học sinh nếu không cần thiết.
 
 Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Mật khẩu mặc định được dùng chung nên chỉ gửi riêng cho đúng người nhận; hãy đổi ngay lần đăng nhập đầu và tránh dùng lại mật khẩu này ở nơi khác. Không đưa dữ liệu học sinh vào repository.
 

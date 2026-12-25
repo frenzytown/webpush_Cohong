@@ -1,6 +1,26 @@
 import { Pool } from "pg";
 import { readFileSync } from "node:fs";
 
+export const ROLE_PERMISSION_KEYS = [
+  "timetable.view",
+  "timetable.manage",
+  "students.view",
+  "students.manage",
+  "subjects.manage",
+  "posts.view",
+  "posts.create",
+  "posts.manage",
+  "grades.create",
+  "contacts.view",
+  "class.manage",
+];
+
+export const DEFAULT_ROLE_PERMISSIONS = {
+  teacher: ROLE_PERMISSION_KEYS,
+  family: ["timetable.view", "posts.view"],
+  committee: ["timetable.view", "posts.view", "posts.create"],
+};
+
 export function createPool(env = process.env) {
   if (!env.DATABASE_URL && !env.PGHOST)
     throw new Error("Cần cấu hình DATABASE_URL hoặc PGHOST");
@@ -48,6 +68,10 @@ export async function initializeDatabase(db) {
       login TEXT UNIQUE,
       name TEXT,
       parent_name TEXT,
+      account_type TEXT,
+      phone TEXT,
+      email TEXT,
+      group_name TEXT,
       hidden BOOLEAN NOT NULL DEFAULT FALSE,
       owner INTEGER REFERENCES users(id),
       salt TEXT,
@@ -55,6 +79,10 @@ export async function initializeDatabase(db) {
       must_change_password BOOLEAN NOT NULL DEFAULT FALSE
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_name TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS group_name TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS sessions(
@@ -103,17 +131,25 @@ export async function initializeDatabase(db) {
       period INTEGER NOT NULL CHECK(period BETWEEN 1 AND 12),
       subject_id INTEGER REFERENCES subjects(id),
       subject TEXT NOT NULL,
-      start_time TEXT NOT NULL,
-      end_time TEXT NOT NULL,
+      start_time TEXT,
+      end_time TEXT,
+      responsible_teacher TEXT,
       UNIQUE(class_id,weekday,period)
     );
     ALTER TABLE class_timetable ADD COLUMN IF NOT EXISTS subject_id INTEGER REFERENCES subjects(id);
+    ALTER TABLE class_timetable ADD COLUMN IF NOT EXISTS responsible_teacher TEXT;
+    ALTER TABLE class_timetable ALTER COLUMN start_time DROP NOT NULL;
+    ALTER TABLE class_timetable ALTER COLUMN end_time DROP NOT NULL;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS subject_id INTEGER REFERENCES subjects(id);
     CREATE TABLE IF NOT EXISTS class_collaborators(
       class_id INTEGER NOT NULL REFERENCES classes(id),
       teacher_id INTEGER NOT NULL REFERENCES users(id),
       PRIMARY KEY(class_id, teacher_id),
       CHECK(class_id <> teacher_id)
+    );
+    CREATE TABLE IF NOT EXISTS role_permissions(
+      role TEXT PRIMARY KEY,
+      permissions TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS subscriptions(
       endpoint TEXT PRIMARY KEY,
@@ -125,6 +161,14 @@ export async function initializeDatabase(db) {
       keys TEXT NOT NULL
     );
   `);
+  await db.query(
+    "UPDATE users SET account_type=CASE WHEN owner IS NULL THEN 'teacher' ELSE 'family' END WHERE account_type IS NULL AND login IS NOT NULL",
+  );
+  for (const [role, permissions] of Object.entries(DEFAULT_ROLE_PERMISSIONS))
+    await db.query(
+      "INSERT INTO role_permissions(role,permissions) VALUES($1,$2) ON CONFLICT(role) DO NOTHING",
+      [role, JSON.stringify(permissions)],
+    );
   const { rows: legacyTimetable } = await db.query(
     "SELECT id,class_id,subject FROM class_timetable WHERE subject_id IS NULL",
   );

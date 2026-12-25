@@ -3,9 +3,13 @@ import { networkInterfaces } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "pg";
 import { newDb } from "pg-mem";
-import { addTeacher, createApp } from "./server.mjs";
+import { addAdmin, addTeacher, createApp } from "./server.mjs";
 import { migrateSqliteToPostgres } from "./migrate-sqlite.mjs";
-import { createPool, initializeDatabase } from "./database.mjs";
+import {
+  createPool,
+  DEFAULT_ROLE_PERMISSIONS,
+  initializeDatabase,
+} from "./database.mjs";
 
 const configPool = createPool({
   DATABASE_URL: "postgres://urluser:urlpass@urlhost:5432/defaultdb?sslmode=require",
@@ -246,10 +250,20 @@ try {
   await firstLogin(t, "t");
   await firstLogin(other, "other");
   for (const login of ["a", "b"])
-    await t("student", { login, name: login });
+    await t("student", { login, name: login, ...(login === "a" ? { groupName: "Tổ 1" } : {}) });
   await firstLogin(a, "a");
   await firstLogin(b, "b");
-  const target = (await t("state")).students[0].id;
+  let familyProfileState = await a("state");
+  assert.equal(familyProfileState.phone, null);
+  await a("profile", { phone: "0901234567", email: "family@example.com" });
+  familyProfileState = await a("state");
+  assert.equal(familyProfileState.phone, "0901234567");
+  assert.equal(familyProfileState.email, "family@example.com");
+  const target = (await t("state")).students.find((student) => student.login === "a").id;
+  assert.equal((await t("state")).students.find((student) => student.id === target).group_name, "Tổ 1");
+  assert.equal((await t("state")).students.find((student) => student.id === target).email, "family@example.com");
+  await t("studentsGroup", { ids: [target], groupName: "Tổ Xanh" });
+  assert.equal((await t("state")).students.find((student) => student.id === target).group_name, "Tổ Xanh");
   assert.equal((await a("state")).parentName, null);
   await a("parentName", { name: "Nguyễn Thị An" });
   assert.equal((await a("state")).parentName, "Nguyễn Thị An");
@@ -319,18 +333,20 @@ try {
     weekday: 1,
     period: 1,
     subjectId: secondSubjectId,
-    startTime: "07:00",
-    endTime: "07:45",
+    responsibleTeacher: "Cô Hồng",
   });
-  assert.deepEqual((await t("state", { classId: secondClass })).timetable, [
+  const scheduleState = await t("state", { classId: secondClass });
+  assert.ok(scheduleState.timetableTeachers.length > 0);
+  assert.deepEqual(scheduleState.timetable, [
     {
       id: schedule.id,
       weekday: 1,
       period: 1,
       subject_id: secondSubjectId,
       subject: "Văn học",
-      start_time: "07:00",
-      end_time: "07:45",
+      start_time: null,
+      end_time: null,
+      responsible_teacher: "Cô Hồng",
     },
   ]);
   await t("scheduleSave", {
@@ -773,6 +789,50 @@ try {
   assert.equal(recentTeacherState.posts.length, 10);
   assert.ok(recentTeacherState.posts.some((entry) => entry.body === "recent-10"));
   assert.ok(!recentTeacherState.posts.some((entry) => entry.body === "recent-0"));
+
+  await addAdmin(db, "admin", "Quản trị");
+  const admin = client();
+  await firstLogin(admin, "admin");
+  await admin("saveRolePermissions", {
+    role: "teacher",
+    permissions: DEFAULT_ROLE_PERMISSIONS.teacher.filter(
+      (permission) => permission !== "timetable.manage",
+    ),
+  });
+  const newTeacher = await admin("createTeacher", { login: "created-teacher", name: "Giáo viên mới" });
+  assert.equal(newTeacher.defaultPassword, initialPass);
+  assert.equal(
+    (await db.query("SELECT account_type,must_change_password FROM users WHERE login='created-teacher'")).rows[0].account_type,
+    "teacher",
+  );
+  await teacherAgain("scheduleSave", {
+    classId: secondClass,
+    weekday: 3,
+    period: 1,
+    subjectId: secondSubjectId,
+  }, 403);
+  const newCommittee = await admin("createCommittee", {
+    classId: secondClass,
+    login: "committee",
+    name: "Ban phụ huynh 4B",
+    phone: "0907654321",
+    email: "committee@example.com",
+  });
+  assert.equal(newCommittee.defaultPassword, initialPass);
+  const committee = client();
+  await firstLogin(committee, "committee");
+  const committeeState = await committee("state");
+  assert.equal(committeeState.role, "committee");
+  assert.equal(committeeState.canViewStudents, false);
+  assert.equal(committeeState.students.length, 0);
+  await committee("publish", {
+    kind: "Thông báo",
+    day: testDay,
+    target: null,
+    body: "Thông báo từ ban phụ huynh",
+  });
+  assert.ok((await teacherAgain("state", { classId: secondClass })).posts.some((entry) => entry.body === "Thông báo từ ban phụ huynh"));
+  await committee("student", { login: "not-allowed", name: "Không được tạo" }, 403);
   console.log("OK");
 } finally {
   if (server?.listening)

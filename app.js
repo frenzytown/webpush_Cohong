@@ -1,6 +1,25 @@
 const $ = (selector) => document.querySelector(selector);
 const panel = $("#panel");
 const tabs = ["Thông báo", "Nhắc học tập", "Điểm"];
+const roleNames = {
+  teacher: "Giáo viên",
+  admin: "Quản trị",
+  family: "Học sinh/Phụ huynh",
+  committee: "Ban phụ huynh",
+};
+const permissionLabels = {
+  "timetable.view": "Xem thời khóa biểu",
+  "timetable.manage": "Thêm/sửa/xóa tiết học",
+  "students.view": "Xem danh sách học sinh",
+  "students.manage": "Quản lý học sinh, phân tổ, cấp lại mật khẩu",
+  "subjects.manage": "Quản lý môn học",
+  "posts.view": "Xem thông báo và điểm",
+  "posts.create": "Tạo thông báo/nhắc học tập",
+  "posts.manage": "Sửa, ẩn, ghim và xóa nội dung",
+  "grades.create": "Tạo thông báo điểm",
+  "contacts.view": "Xem liên hệ gia đình trong lớp",
+  "class.manage": "Quản lý lớp, cộng tác viên và lưu trữ",
+};
 let tab = tabs[0];
 let classId = null;
 let state = null;
@@ -239,14 +258,16 @@ function renderWelcome(data) {
   const copy = el(card, "div", "");
   copy.className = "welcome-copy";
   el(copy, "p", data.teacher ? "KHÔNG GIAN QUẢN LÝ LỚP" : "GÓC CỦA GIA ĐÌNH").className = "brand-kicker";
-  el(copy, "h2", data.teacher ? `Xin chào, ${data.room}` : `Xin chào gia đình ${data.parentName || data.name}`);
+  el(copy, "h2", data.teacher ? `Xin chào, ${data.room}` : `Xin chào ${data.parentName?.trim() ? `gia đình ${data.parentName.trim()} phụ huynh em` : 'em'} ${data.name}`);
   el(
     copy,
     "p",
     data.collaborator
       ? "Bạn đang cộng tác gửi thông báo và nhắc học tập chung cho lớp này."
       : data.teacher
-        ? "Chia sẻ thông tin mới nhất đến phụ huynh."
+        ? data.role === "admin"
+          ? "Quản lý các lớp và phân quyền tài khoản trong hệ thống."
+          : "Chia sẻ thông tin mới nhất đến phụ huynh/ học sinh"
         : `Lớp ${data.room} · Thông tin mới nhất từ giáo viên.`,
   );
   const stats = el(card, "div", "");
@@ -280,18 +301,17 @@ async function refresh() {
     !["Thông báo", "Nhắc học tập", "Tài khoản"].includes(tab)
   )
     tab = "Thông báo";
-  if (data.teacher && data.archived && ["Học sinh", "Môn học"].includes(tab)) tab = "Thông báo";
+  if (data.archived && ["Học sinh", "Môn học"].includes(tab)) tab = "Thông báo";
   reset();
-  $("#identity").textContent = data.teacher
-    ? `${data.room} · ${data.collaborator ? "Giáo viên cộng tác" : "Giáo viên"}`
-    : `${data.room} · Gia đình ${data.parentName || data.name}`;
+  $("#identity").textContent = data.role === "family"
+    ? `${data.room} · Gia đình ${data.parentName || data.name}`
+    : `${data.room} · ${data.collaborator ? "Giáo viên cộng tác" : roleNames[data.role] || "Tài khoản"}`;
   renderTools(data);
-  const visibleTabs =
-    data.collaborator
-      ? ["Thông báo", "Nhắc học tập", "Thời khóa biểu"]
-      : data.teacher && data.canManageClass && !data.archived
-        ? [...tabs, "Học sinh", "Môn học", "Thời khóa biểu"]
-        : [...tabs, "Thời khóa biểu"];
+  const visibleTabs = [];
+  if (data.canViewPosts || data.canCreatePosts) visibleTabs.push(...tabs);
+  if (data.canViewStudents || data.canManageStudents) visibleTabs.push("Học sinh");
+  if (data.canManageSubjects) visibleTabs.push("Môn học");
+  if (data.canViewTimetable || data.canManageTimetable) visibleTabs.push("Thời khóa biểu");
   visibleTabs.push("Tài khoản");
   for (const name of visibleTabs) {
     button($("#tabNav"), name, async () => {
@@ -312,9 +332,9 @@ async function refresh() {
     notice.className = "archive-notice";
   }
   if (tab === "Tài khoản") return renderAccount(data);
-  if (tab === "Học sinh" && data.canManageClass && !data.archived)
+  if (tab === "Học sinh" && (data.canViewStudents || data.canManageStudents))
     return renderStudents(data);
-  if (tab === "Môn học" && data.canManageClass && !data.archived)
+  if (tab === "Môn học" && data.canManageSubjects && !data.archived)
     return renderSubjects(data);
   if (tab === "Thời khóa biểu") return renderTimetable(data);
   return renderPosts(data);
@@ -375,6 +395,88 @@ function renderClassManagement(data) {
   }
 }
 
+function renderRolePermissions(data) {
+  const card = el(panel, "section", "");
+  card.className = "card role-permissions";
+  el(card, "h2", "Quyền theo loại tài khoản");
+  el(card, "p", "Quản trị luôn có toàn quyền. Các thay đổi áp dụng cho mọi tài khoản thuộc loại đã chọn.").className = "help";
+  const roleSelect = el(card, "select", "");
+  roleSelect.setAttribute("aria-label", "Loại tài khoản cần phân quyền");
+  for (const role of ["teacher", "family", "committee"]) {
+    const option = el(roleSelect, "option", roleNames[role]);
+    option.value = role;
+  }
+  const defaults = {
+    teacher: Object.keys(permissionLabels),
+    family: ["timetable.view", "posts.view"],
+    committee: ["timetable.view", "posts.view", "posts.create"],
+  };
+  const permissionAvailable = (role, key) =>
+    !(role === "family" && key === "timetable.manage") &&
+    !(["family", "committee"].includes(role) && ["class.manage", "contacts.view"].includes(key));
+  const controls = el(card, "div", "");
+  controls.className = "permission-options";
+  const draw = () => {
+    controls.replaceChildren();
+    const permissions = data.rolePermissions[roleSelect.value] || defaults[roleSelect.value];
+    for (const [key, label] of Object.entries(permissionLabels)) {
+      if (!permissionAvailable(roleSelect.value, key)) continue;
+      const wrapper = el(controls, "label", "");
+      const input = el(wrapper, "input", "");
+      input.type = "checkbox";
+      input.name = "permissions";
+      input.value = key;
+      input.checked = permissions.includes(key);
+      el(wrapper, "span", label);
+    }
+  };
+  roleSelect.addEventListener("change", draw);
+  draw();
+  button(card, "Lưu quyền loại tài khoản", async () => {
+    const permissions = [...controls.querySelectorAll('input[name="permissions"]:checked')].map((input) => input.value);
+    await api("saveRolePermissions", { role: roleSelect.value, permissions });
+    await refresh();
+    setNotice(`Đã lưu quyền cho ${roleNames[roleSelect.value]}.`);
+  }, true);
+}
+
+function renderAdminAccounts(data) {
+  const teachers = form(
+    "Tạo tài khoản giáo viên",
+    '<label>Tên đăng nhập<input name="login" required maxlength="50" autocomplete="off"></label>' +
+      '<label>Tên hiển thị / lớp<input name="name" required maxlength="100"></label>',
+    "Tạo giáo viên",
+    async (values) => {
+      const result = await api("createTeacher", values);
+      await refresh();
+      setNotice(`Đã tạo giáo viên. Mật khẩu ban đầu: ${result.defaultPassword}. Yêu cầu đổi ngay lần đầu đăng nhập.`);
+    },
+    { description: "Tài khoản mới phải đổi mật khẩu ban đầu ở lần đăng nhập đầu tiên." },
+  );
+  teachers.classList.add("admin-account-form");
+  const classOptions = data.classes.map((room) => `<option value="${room.id}">${room.name.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char])}</option>`).join("");
+  const committee = form(
+    "Tạo tài khoản ban phụ huynh",
+    '<label>Lớp<select name="classId" required><option value="">Chọn lớp</option>' + classOptions + '</select></label>' +
+      '<label>Tên đăng nhập<input name="login" required maxlength="50" autocomplete="off"></label>' +
+      '<label>Tên hiển thị<input name="name" required maxlength="100"></label>' +
+      '<label>Số điện thoại (không bắt buộc)<input name="phone" type="tel" maxlength="30"></label>' +
+      '<label>Email (không bắt buộc)<input name="email" type="email" maxlength="254"></label>',
+    "Tạo ban phụ huynh",
+    async (values) => {
+      const result = await api("createCommittee", { ...values, classId: Number(values.classId) });
+      await refresh();
+      setNotice(`Đã tạo tài khoản ban phụ huynh. Mật khẩu ban đầu: ${result.defaultPassword}. Yêu cầu đổi ngay lần đầu đăng nhập.`);
+    },
+    { description: "Tài khoản chỉ thuộc lớp đã chọn; quyền ban phụ huynh được cấu hình ở mục quyền theo loại tài khoản." },
+  );
+  committee.classList.add("admin-account-form");
+  if (!data.classes.length) {
+    committee.querySelector('button[type="submit"]').disabled = true;
+    el(committee, "p", "Hãy tạo lớp trước khi thêm ban phụ huynh.").className = "help";
+  }
+}
+
 function renderPasswordForm(required = false) {
   if (required) {
     reset();
@@ -398,12 +500,12 @@ function renderPasswordForm(required = false) {
       login();
       setNotice("Mật khẩu đã đổi. Vui lòng đăng nhập lại bằng mật khẩu mới.");
     },
-    { description: "Mật khẩu mới cần từ 6 đến 128 ký tự." },
+    { description: "Mật khẩu mới cần từ 6 ký tự trở lên" },
   );
 }
 
 async function renderAccount(data) {
-  if (data.canManageClass) {
+  if (data.canManageClassSettings) {
     if (!data.archived) {
       const roomForm = form(
         "Thông tin lớp",
@@ -434,7 +536,7 @@ async function renderAccount(data) {
     el(access, "h2", "Quyền cộng tác trong lớp");
     el(access, "p", "Bạn có thể gửi thông báo và nhắc học tập chung cho phụ huynh. Danh sách học sinh, điểm và tin riêng không được chia sẻ với tài khoản cộng tác viên.").className = "muted";
   }
-  if (!data.teacher) {
+  if (data.role === "family") {
     const parentForm = form(
       "Thông tin phụ huynh",
       '<label>Tên phụ huynh hoặc người giám hộ<input name="name" required maxlength="100" autocomplete="name"></label>',
@@ -443,6 +545,24 @@ async function renderAccount(data) {
       { description: "Tên này hiển thị trong lời chào của gia đình và có thể tự cập nhật sau khi đăng nhập." },
     );
     parentForm.elements.name.value = data.parentName || "";
+  }
+  const contactForm = form(
+    "Thông tin liên hệ của tôi",
+    '<label>Số điện thoại (không bắt buộc)<input name="phone" type="tel" maxlength="30" autocomplete="tel"></label>' +
+      '<label>Email (không bắt buộc)<input name="email" type="email" maxlength="254" autocomplete="email"></label>',
+    "Lưu thông tin liên hệ",
+    async (values) => {
+      await api("profile", values);
+      await refresh();
+      setNotice("Đã cập nhật thông tin liên hệ.");
+    },
+    { description: "Chỉ bạn và quản trị xem được; giáo viên phụ trách lớp cũng được xem khi được cấp quyền phù hợp." },
+  );
+  contactForm.elements.phone.value = data.phone || "";
+  contactForm.elements.email.value = data.email || "";
+  if (data.role === "admin") {
+    renderRolePermissions(data);
+    renderAdminAccounts(data);
   }
   renderPasswordForm();
   if (!data.teacher) await renderPushSettings(data);
@@ -532,18 +652,20 @@ function renderTimetable(data) {
   const card = el(panel, "section", "");
   card.className = "card class-management";
   el(card, "h2", "Thời khóa biểu");
-  el(card, "p", "Lịch học theo tuần của lớp. Học sinh và gia đình chỉ xem được thời khóa biểu.").className = "muted";
   let scheduleForm;
-  if (data.canManageClass && !data.archived) {
+  let scheduleDialog;
+  if (data.canManageTimetable && !data.archived) {
     const weekdayOptions = weekdays
       .slice(1)
       .map((name, index) => `<option value="${index + 1}">${name}</option>`)
       .join("");
+    scheduleDialog = el(card, "dialog", "");
+    scheduleDialog.className = "schedule-dialog";
     scheduleForm = form(
       "Thêm hoặc sửa tiết học",
-      `<input type="hidden" name="id"><label>Thứ<select name="weekday" required>${weekdayOptions}</select></label><label>Tiết số<input name="period" type="number" min="1" max="12" required></label><label>Môn học đã đăng ký<select name="subjectId" required><option value="">Chọn môn học</option></select></label><label>Bắt đầu<input name="startTime" type="time" required></label><label>Kết thúc<input name="endTime" type="time" required></label>`,
+      `<input type="hidden" name="id"><label>Thứ<select name="weekday" required>${weekdayOptions}</select></label><label>Tiết số<input name="period" type="number" min="1" max="12" required></label><label>Môn học đã đăng ký<select name="subjectId" required><option value="">Chọn môn học</option></select></label><label>Giáo viên phụ trách<select name="responsibleTeacher"><option value="">Chưa phân công</option></select></label><label>Thời gian bắt đầu (không bắt buộc)<input name="startTime" type="time"></label><label>Thời gian kết thúc (không bắt buộc)<input name="endTime" type="time"></label>`,
       "Lưu tiết học",
-      ({ id, weekday, period, subjectId, startTime, endTime }) =>
+      ({ id, weekday, period, subjectId, startTime, endTime, responsibleTeacher }) =>
         change("scheduleSave", {
           ...(id ? { id: Number(id) } : {}),
           weekday: Number(weekday),
@@ -551,8 +673,9 @@ function renderTimetable(data) {
           subjectId: Number(subjectId),
           startTime,
           endTime,
+          responsibleTeacher,
         }),
-      { parent: card, description: "Chỉ chọn môn học đã đăng ký cho lớp. Mỗi lớp chỉ có một môn trong cùng một thứ và tiết; có thể nhập tối đa 12 tiết mỗi ngày." },
+      { parent: scheduleDialog, description: "Chỉ chọn môn học đã đăng ký cho lớp. Có thể bỏ trống cả hai thời điểm hoặc nhập đủ cặp thời gian." },
     );
     scheduleForm.classList.add("timetable-form");
     const subjectSelect = scheduleForm.elements.namedItem("subjectId");
@@ -560,6 +683,18 @@ function renderTimetable(data) {
       const option = el(subjectSelect, "option", subject.name);
       option.value = subject.id;
     }
+    const teacherSelect = scheduleForm.elements.namedItem("responsibleTeacher");
+    for (const teacher of data.timetableTeachers || []) {
+      const option = el(teacherSelect, "option", teacher.name);
+      option.value = teacher.name;
+    }
+    button(scheduleDialog, "Đóng", () => scheduleDialog.close(), false, "subtle");
+    button(card, "Thêm tiết học", () => {
+      scheduleForm.reset();
+      scheduleForm.elements.namedItem("id").value = "";
+      scheduleDialog.showModal();
+      scheduleForm.elements.namedItem("weekday").focus();
+    }, true);
     if (!data.subjects.length) {
       const submit = scheduleForm.querySelector('button[type="submit"]');
       submit.disabled = true;
@@ -602,8 +737,11 @@ function renderTimetable(data) {
       }
       cell.className = "timetable-cell";
       el(cell, "strong", entry.subject);
-      el(cell, "span", `${entry.start_time}–${entry.end_time}`).className = "timetable-time";
-      if (data.canManageClass && !data.archived) {
+      if (entry.start_time || entry.end_time)
+        el(cell, "span", [entry.start_time, entry.end_time].filter(Boolean).join("–")).className = "timetable-time";
+      if (entry.responsible_teacher)
+        el(cell, "span", `GV: ${entry.responsible_teacher}`).className = "timetable-teacher";
+      if (data.canManageTimetable && !data.archived) {
         const actions = el(cell, "div", "");
         actions.className = "timetable-actions";
         button(actions, "Sửa", () => {
@@ -611,9 +749,10 @@ function renderTimetable(data) {
           scheduleForm.elements.namedItem("weekday").value = entry.weekday;
           scheduleForm.elements.namedItem("period").value = entry.period;
           scheduleForm.elements.namedItem("subjectId").value = entry.subject_id ?? "";
-          scheduleForm.elements.namedItem("startTime").value = entry.start_time;
-          scheduleForm.elements.namedItem("endTime").value = entry.end_time;
-          scheduleForm.scrollIntoView({ behavior: "smooth", block: "center" });
+          scheduleForm.elements.namedItem("startTime").value = entry.start_time || "";
+          scheduleForm.elements.namedItem("endTime").value = entry.end_time || "";
+          scheduleForm.elements.namedItem("responsibleTeacher").value = entry.responsible_teacher || "";
+          scheduleDialog.showModal();
           scheduleForm.elements.namedItem("subjectId").focus();
         }, false, "subtle");
         button(actions, "Xóa", async () => {
@@ -662,10 +801,22 @@ function renderSubjects(data) {
 }
 
 function renderStudents(data) {
+  if (!data.canManageStudents || data.archived) {
+    const list = el(panel, "section", "");
+    list.className = "card student-list read-only-students";
+    el(list, "h2", "Danh sách học sinh");
+    for (const student of data.students) {
+      const row = el(list, "p", `${student.name} · ${student.login}${student.group_name ? ` · Tổ ${student.group_name}` : ""}`);
+      if (data.canViewContacts && (student.phone || student.email))
+        row.append(document.createTextNode(` · ${[student.phone, student.email].filter(Boolean).join(" · ")}`));
+    }
+    return;
+  }
   form(
     "Thêm học sinh và tài khoản gia đình",
     '<label>Họ tên học sinh<input name="name" required maxlength="100" placeholder="Nguyễn Minh An"></label>' +
-      '<label>Số điện thoại hoặc tên đăng nhập<input name="login" required maxlength="50" autocomplete="off" placeholder="Số điện thoại của phụ huynh"></label>',
+      '<label>Số điện thoại hoặc tên đăng nhập<input name="login" required maxlength="50" autocomplete="off" placeholder="Số điện thoại của phụ huynh"></label>' +
+      '<label>Tổ (không bắt buộc)<input name="groupName" maxlength="80" placeholder="Ví dụ: Tổ 1"></label>',
     "Thêm học sinh",
     (values) => change("student", values),
     { description: "Mật khẩu ban đầu là 123456aA@; phụ huynh phải đổi mật khẩu ngay lần đầu đăng nhập. Hãy gửi thông tin đăng nhập qua kênh riêng." },
@@ -711,6 +862,13 @@ function renderStudents(data) {
     const option = el(visibility, "option", label);
     option.value = value;
   }
+  const groups = [...new Set(data.students.map((student) => student.group_name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "vi"));
+  const groupFilter = el(heading, "select", "");
+  groupFilter.setAttribute("aria-label", "Lọc theo tổ");
+  for (const [value, label] of [["", "Tất cả tổ"], ...groups.map((group) => [group, `Tổ ${group}`])]) {
+    const option = el(groupFilter, "option", label);
+    option.value = value;
+  }
   const list = el(panel, "div", "");
   list.className = "student-list";
   const selectedIds = new Set();
@@ -727,6 +885,17 @@ function renderStudents(data) {
   const selectedCount = el(bulkHeader, "span", "Chưa chọn học sinh nào.");
   selectedCount.className = "muted";
   const bulkActions = el(bulk, "div", "");
+  const groupInputLabel = el(bulkActions, "label", "Gán tổ cho học sinh đã chọn");
+  const groupInput = el(groupInputLabel, "input", "");
+  groupInput.name = "groupName";
+  groupInput.maxLength = 80;
+  groupInput.placeholder = "Tên tổ; để trống để bỏ phân tổ";
+  button(bulkActions, "Lưu tổ", async () => {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    await change("studentsGroup", { ids, groupName: groupInput.value.trim() });
+    setNotice("Đã cập nhật tổ cho học sinh đã chọn.");
+  });
   bulkActions.className = "student-bulk-actions";
   const hideSelected = button(bulkActions, "Ẩn đã chọn", async () => {
     const ids = [...selectedIds];
@@ -773,6 +942,7 @@ function renderStudents(data) {
   selectAll.addEventListener("change", () => {
     for (const student of data.students.filter((entry) =>
       (visibility.value === "all" || (visibility.value === "hidden") === Boolean(entry.hidden)) &&
+      (!groupFilter.value || entry.group_name === groupFilter.value) &&
       `${entry.name} ${entry.login} ${entry.parent_name || ""}`.toLocaleLowerCase("vi").includes(search.value.trim().toLocaleLowerCase("vi")),
     )) {
       if (selectAll.checked) selectedIds.add(student.id);
@@ -785,6 +955,7 @@ function renderStudents(data) {
     const query = search.value.trim().toLocaleLowerCase("vi");
     const visible = data.students.filter((student) =>
       (visibility.value === "all" || (visibility.value === "hidden") === Boolean(student.hidden)) &&
+      (!groupFilter.value || student.group_name === groupFilter.value) &&
       `${student.name} ${student.login} ${student.parent_name || ""}`.toLocaleLowerCase("vi").includes(query),
     );
     updateBulkControls(visible);
@@ -806,6 +977,9 @@ function renderStudents(data) {
       el(info, "strong", student.name);
       el(info, "span", `Tài khoản gia đình · ${student.login}`);
       if (student.parent_name) el(info, "span", `Phụ huynh · ${student.parent_name}`);
+      if (student.group_name) el(info, "span", `Tổ ${student.group_name}`).className = "student-group";
+      if (data.canViewContacts && (student.phone || student.email))
+        el(info, "span", [student.phone, student.email].filter(Boolean).join(" · "));
       if (student.hidden) el(info, "span", "Đã ẩn khỏi danh sách đang hoạt động").className = "student-status";
       const selectLabel = el(row, "label", "");
       selectLabel.className = "student-select";
@@ -840,6 +1014,7 @@ function renderStudents(data) {
   };
   search.addEventListener("input", draw);
   visibility.addEventListener("change", draw);
+  groupFilter.addEventListener("change", draw);
   draw();
 }
 
@@ -858,7 +1033,12 @@ function renderImportResults(accounts) {
 }
 
 function renderPosts(data) {
-  if (data.teacher && !data.archived) renderPublishForm(data);
+  if (
+    data.canCreatePosts &&
+    !data.archived &&
+    (tab !== "Điểm" || (data.permissions["grades.create"] && data.canViewStudents))
+  )
+    renderPublishForm(data);
   const toolbar = el(panel, "section", "");
   toolbar.className = "card toolbar-card";
   const heading = el(toolbar, "div", "");
@@ -896,7 +1076,7 @@ function renderPosts(data) {
 }
 
 function renderPublishForm(data) {
-  const recipientField = data.collaborator
+  const recipientField = data.collaborator || !data.canViewStudents
     ? ""
     : `<label>${tab === "Điểm" ? "Học sinh" : "Gửi đến"}<select name="recipient" required></select></label>`;
   const subjectField = tab === "Điểm"
@@ -924,7 +1104,7 @@ function renderPublishForm(data) {
     async ({ recipient, subjectId, score, body, day, attachment }) => {
       const fields = {
         kind: tab,
-        target: data.collaborator ? null : Number(recipient) || null,
+        target: data.collaborator || !data.canViewStudents ? null : Number(recipient) || null,
         body,
         day,
       };
@@ -940,10 +1120,12 @@ function renderPublishForm(data) {
     {
       description: data.collaborator
         ? "Tin này sẽ gửi đến phụ huynh của cả lớp; quyền cộng tác không bao gồm tệp đính kèm."
-        : "Chỉ phụ huynh/học sinh trong lớp được chọn mới xem được nội dung.",
+        : data.canViewStudents
+          ? "Chỉ phụ huynh/học sinh trong lớp được chọn mới xem được nội dung."
+          : "Thông báo sẽ được gửi chung cho gia đình trong lớp.",
     },
   );
-  if (!data.collaborator) {
+  if (!data.collaborator && data.canViewStudents) {
     if (tab !== "Điểm") publishForm.elements.recipient.add(new Option("Cả lớp", "0"));
     for (const student of data.students.filter((entry) => !entry.hidden))
       publishForm.elements.recipient.add(new Option(student.name, String(student.id)));
@@ -1037,10 +1219,17 @@ function renderPostCard(parent, post, data) {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }, false, "subtle");
-  if (data.canManageClass) {
-    const detail = el(card, "details", "");
-    el(detail, "summary", `${post.read.length}/${audience.length} gia đình đã xem`);
-    for (const student of audience) el(detail, "div", `${post.read.includes(student.id) ? "✓ Đã xem · " : "Chưa xem · "}${student.name}`).className = "read-row";
+  if (data.canManagePosts) {
+    if (data.canManageClass) {
+      const detail = el(card, "details", "");
+      el(detail, "summary", `${post.read.length}/${audience.length} gia đình đã xem`);
+      for (const student of audience)
+        el(
+          detail,
+          "div",
+          `${post.read.includes(student.id) ? "✓ Đã xem · " : "Chưa xem · "}${student.name}`,
+        ).className = "read-row";
+    }
     const actions = el(card, "div", "");
     actions.className = "post-actions";
     if (

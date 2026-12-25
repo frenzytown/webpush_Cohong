@@ -336,6 +336,16 @@ details .read-row { padding: 4px 0 0 15px; }
 .install-header-link { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 13px; border: 1px solid rgb(255 255 255 / 25%); border-radius: 11px; color: #fff; background: rgb(255 255 255 / 10%); font-size: 13px; font-weight: 650; text-decoration: none; }
 .install-header-link:hover { background: rgb(255 255 255 / 18%); }
 .install-guide-link { display: inline-flex; align-items: center; justify-content: center; align-self: flex-start; text-decoration: none; }
+.schedule-dialog { width: min(620px, calc(100% - 24px)); max-height: min(90vh, 760px); padding: 22px; border: 1px solid var(--line); border-radius: 18px; color: #172b4d; box-shadow: 0 24px 70px rgb(10 30 60 / 24%); }
+.schedule-dialog::backdrop { background: rgb(14 29 49 / 48%); backdrop-filter: blur(2px); }
+.schedule-dialog .form-card { padding: 0; border: 0; box-shadow: none; }
+.permission-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin: 14px 0; }
+.permission-options label { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfdff; }
+.permission-options input { margin-top: 3px; }
+.admin-account-form { margin-top: 15px; }
+.student-group { color: #1762c4; font-weight: 650; }
+.read-only-students > p { padding: 9px 0; border-bottom: 1px solid var(--line); }
+.read-only-students > p:last-child { border-bottom: 0; }
 
 @media (max-width: 760px) {
   .app-shell { width: min(100% - 24px, 620px); margin: 12px auto; }
