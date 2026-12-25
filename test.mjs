@@ -237,9 +237,35 @@ try {
   assert.equal((await a("state")).parentName, "Nguyễn Thị An");
   await t("studentVisibility", { id: target, hidden: false });
   assert.equal((await t("state")).students.find((student) => student.id === target).hidden, false);
+  const classStudentIds = (await t("state")).students.map((student) => student.id);
+  assert.equal(classStudentIds.length, 2);
+  await other("studentsVisibility", { ids: classStudentIds, hidden: true }, 404);
+  await t("studentsVisibility", { ids: [target, foreign], hidden: true }, 404);
+  assert.equal((await t("state")).students.some((student) => student.hidden), false);
+  await t("studentsVisibility", { ids: classStudentIds, hidden: true });
+  assert.equal((await t("state")).students.every((student) => student.hidden), true);
+  await t("studentsVisibility", { ids: classStudentIds, hidden: false });
+  assert.equal((await t("state")).students.every((student) => !student.hidden), true);
+  const { id: subjectId } = await t("addSubject", { name: "Toán" });
+  assert.deepEqual((await t("state")).subjects, [{ id: subjectId, name: "Toán" }]);
+  await t("addSubject", { name: "Toán" }, 409);
+  await t("addSubject", { name: "   " }, 400);
+  await a("addSubject", { name: "Không được phép" }, 403);
   const { id: secondClass } = await t("createClass", { name: "4B" });
   assert.equal((await t("state", { classId: secondClass })).room, "4B");
   await other("state", { classId: secondClass }, 403);
+  const { id: secondSubjectId } = await t("addSubject", {
+    classId: secondClass,
+    name: "Ngữ văn",
+  });
+  assert.deepEqual((await t("state", { classId: secondClass })).subjects, [
+    { id: secondSubjectId, name: "Ngữ văn" },
+  ]);
+  await other(
+    "addSubject",
+    { classId: secondClass, name: "Không được phép" },
+    403,
+  );
   const imported = await t("import", {
     classId: secondClass,
     text: "Họ tên\tSố điện thoại\nLan\t0912345678",
@@ -270,7 +296,23 @@ try {
     day: "2026-12-25",
     target: secondStudent,
     body: "Điểm riêng",
+    subjectId: secondSubjectId,
   });
+  await t("publish", {
+    classId: secondClass,
+    kind: "Điểm",
+    day: "2026-12-25",
+    target: secondStudent,
+    body: "Thiếu môn",
+  }, 400);
+  await t("publish", {
+    classId: secondClass,
+    kind: "Điểm",
+    day: "2026-12-25",
+    target: secondStudent,
+    body: "Môn của lớp khác",
+    subjectId,
+  }, 403);
   await t("publish", {
     classId: secondClass,
     kind: "Thông báo",
@@ -384,6 +426,15 @@ try {
   const family = client();
   await firstLogin(family, "0912345678");
   assert.equal((await family("state")).archived, true);
+  assert.equal(
+    (await family("state")).posts.find((entry) => entry.body === "Điểm riêng")
+      .subject_name,
+    "Ngữ văn",
+  );
+  await t("addSubject", {
+    classId: secondClass,
+    name: "Không thể thêm khi lưu trữ",
+  }, 403);
   await t("restoreClass", { id: secondClass });
   assert.equal((await t("state", { classId: secondClass })).archived, false);
 
@@ -392,6 +443,7 @@ try {
     day: "2026-12-25",
     target,
     body: "9",
+    subjectId,
     filename: "test.pdf",
     file: "YWJj",
   };
@@ -407,20 +459,67 @@ try {
   await other("edit", { id, body: "8" }, 403);
   await a("read", { id });
   assert.deepEqual((await t("state")).posts[0].read, [target]);
+  assert.equal((await a("state")).posts[0].subject_name, "Toán");
   await t("hide", { id });
   await a("download", { id }, 403);
-  await t("reset", { id: target, pass: "new-password", repeat: "new-password" });
+  await t("reset", { id: target, pass: "12345", repeat: "12345" }, 400);
+  await t("reset", { id: target, pass: "123456", repeat: "123456" });
   await a("state", {}, 401);
-  assert.equal((await a("login", { login: "a", pass: "new-password" })).mustChangePassword, true);
+  assert.equal((await a("login", { login: "a", pass: "123456" })).mustChangePassword, true);
   await a("state", {}, 403);
   await a("password", {
-    old: "new-password",
-    pass: "changed-again",
-    repeat: "changed-again",
+    old: "123456",
+    pass: "12345",
+    repeat: "12345",
+  }, 400);
+  await a("password", {
+    old: "123456",
+    pass: "654321",
+    repeat: "654321",
   });
-  assert.equal((await a("login", { login: "a", pass: "changed-again" })).mustChangePassword, false);
+  assert.equal((await a("login", { login: "a", pass: "654321" })).mustChangePassword, false);
   await t("logout");
   await t("state", {}, 401);
+  const teacherAgain = client();
+  await teacherAgain("login", { login: "t", pass: "changed-password" });
+  const batchStudents = (await teacherAgain("state")).students;
+  const batchStudentIds = batchStudents
+    .filter((student) => ["a", "b"].includes(student.login))
+    .map((student) => student.id);
+  assert.equal(batchStudentIds.length, 2);
+  await other(
+    "studentsReset",
+    { ids: batchStudentIds, pass: "batch-pass", repeat: "batch-pass" },
+    404,
+  );
+  await teacherAgain(
+    "studentsReset",
+    { ids: batchStudentIds, pass: "batch-pass", repeat: "mismatch" },
+    400,
+  );
+  await teacherAgain(
+    "studentsReset",
+    { ids: [...batchStudentIds, foreign], pass: "batch-pass", repeat: "batch-pass" },
+    404,
+  );
+  const verifyNoPartialReset = client();
+  assert.equal(
+    (await verifyNoPartialReset("login", { login: "a", pass: "654321" })).mustChangePassword,
+    false,
+  );
+  await teacherAgain("studentsReset", {
+    ids: batchStudentIds,
+    pass: "batch-pass",
+    repeat: "batch-pass",
+  });
+  for (const login of ["a", "b"]) {
+    const account = client();
+    assert.equal(
+      (await account("login", { login, pass: "batch-pass" })).mustChangePassword,
+      true,
+    );
+    await account("state", {}, 403);
+  }
   console.log("OK");
 } finally {
   if (server?.listening)

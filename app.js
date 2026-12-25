@@ -6,17 +6,40 @@ let classId = null;
 let state = null;
 let recentAccounts = [];
 let installPrompt = null;
+let busy = false;
+let busyOverlay = null;
+
+function setBusy(value) {
+  const shell = $(".app-shell");
+  shell.inert = value;
+  shell.setAttribute("aria-busy", String(value));
+  if (value) {
+    busyOverlay = el(document.body, "div", "Đang xử lý. Vui lòng chờ…");
+    busyOverlay.className = "busy-overlay";
+    busyOverlay.setAttribute("role", "status");
+    busyOverlay.setAttribute("aria-live", "polite");
+  } else {
+    busyOverlay?.remove();
+    busyOverlay = null;
+  }
+}
 
 function run(fn) {
   return async (event) => {
     event?.preventDefault();
+    if (busy) return;
+    busy = true;
     $("#error").textContent = "";
     $("#notice").textContent = "";
+    setBusy(true);
     try {
       await fn(event);
     } catch (error) {
       $("#error").textContent = error.message || "Đã có lỗi xảy ra. Vui lòng thử lại.";
       $("#error").scrollIntoView({ block: "nearest" });
+    } finally {
+      busy = false;
+      setBusy(false);
     }
   };
 }
@@ -149,6 +172,7 @@ function login() {
       }
       tab = tabs[0];
       await refresh();
+      setNotice("Đăng nhập thành công.");
     },
     { parent: card, className: "login-form-card" },
   );
@@ -194,14 +218,19 @@ function renderTools(data) {
       classId = Number(select.value);
       recentAccounts = [];
       await refresh();
+      setNotice("Đã chuyển sang lớp được chọn.");
     }));
   }
   if (installPrompt) button(tools, "⇩ Cài ứng dụng", installApp);
-  button(tools, "⟳ Làm mới", refresh);
+  button(tools, "⟳ Làm mới", async () => {
+    await refresh();
+    setNotice("Dữ liệu đã được làm mới.");
+  });
   button(tools, "Đăng xuất", async () => {
     await api("logout");
     login();
-  }, false, "subtle");
+    setNotice("Đã đăng xuất thành công.");
+  }, false, "subtle logout-button");
 }
 
 function renderWelcome(data) {
@@ -251,7 +280,7 @@ async function refresh() {
     !["Thông báo", "Nhắc học tập", "Tài khoản"].includes(tab)
   )
     tab = "Thông báo";
-  if (data.teacher && data.archived && tab === "Học sinh") tab = "Thông báo";
+  if (data.teacher && data.archived && ["Học sinh", "Môn học"].includes(tab)) tab = "Thông báo";
   reset();
   $("#identity").textContent = data.teacher
     ? `${data.room} · ${data.collaborator ? "Giáo viên cộng tác" : "Giáo viên"}`
@@ -261,7 +290,7 @@ async function refresh() {
     data.collaborator
       ? ["Thông báo", "Nhắc học tập"]
       : data.teacher && data.canManageClass && !data.archived
-        ? [...tabs, "Học sinh"]
+        ? [...tabs, "Học sinh", "Môn học"]
         : tabs;
   visibleTabs.push("Tài khoản");
   for (const name of visibleTabs) {
@@ -285,6 +314,8 @@ async function refresh() {
   if (tab === "Tài khoản") return renderAccount(data);
   if (tab === "Học sinh" && data.canManageClass && !data.archived)
     return renderStudents(data);
+  if (tab === "Môn học" && data.canManageClass && !data.archived)
+    return renderSubjects(data);
   return renderPosts(data);
 }
 
@@ -311,6 +342,7 @@ function renderClassManagement(data) {
         return;
       await api(room.archived ? "restoreClass" : "archiveClass", { id: room.id });
       await refresh();
+      setNotice(room.archived ? "Đã khôi phục lớp thành công." : "Đã lưu trữ lớp thành công.");
     }, room.archived);
   }
   if (!data.archived) {
@@ -356,8 +388,8 @@ function renderPasswordForm(required = false) {
   form(
     "Đổi mật khẩu",
     '<label>Mật khẩu hiện tại<input type="password" name="old" autocomplete="current-password" required maxlength="128"></label>' +
-      '<label>Mật khẩu mới<input type="password" name="pass" autocomplete="new-password" required minlength="10" maxlength="128"></label>' +
-      '<label>Nhập lại mật khẩu mới<input type="password" name="repeat" autocomplete="new-password" required minlength="10" maxlength="128"></label>',
+      '<label>Mật khẩu mới<input type="password" name="pass" autocomplete="new-password" required minlength="6" maxlength="128"></label>' +
+      '<label>Nhập lại mật khẩu mới<input type="password" name="repeat" autocomplete="new-password" required minlength="6" maxlength="128"></label>',
     "Cập nhật mật khẩu",
     async (values) => {
       if (values.pass !== values.repeat) throw Error("Mật khẩu mới nhập lại chưa khớp.");
@@ -365,7 +397,7 @@ function renderPasswordForm(required = false) {
       login();
       setNotice("Mật khẩu đã đổi. Vui lòng đăng nhập lại bằng mật khẩu mới.");
     },
-    { description: "Mật khẩu mới cần từ 10 đến 128 ký tự." },
+    { description: "Mật khẩu mới cần từ 6 đến 128 ký tự." },
   );
 }
 
@@ -389,6 +421,7 @@ async function renderAccount(data) {
           classId = Number(result.id);
           tab = "Thông báo";
           await refresh();
+          setNotice("Đã tạo lớp mới thành công.");
         },
         { description: "Mỗi lớp có danh sách học sinh và sổ thông báo riêng." },
       );
@@ -493,6 +526,33 @@ async function installApp() {
   setNotice("Mở menu trình duyệt và chọn ‘Thêm vào màn hình chính’ để cài ứng dụng.");
 }
 
+function renderSubjects(data) {
+  const card = el(panel, "section", "");
+  card.className = "card class-management";
+  el(card, "h2", "Môn học của lớp");
+  el(card, "p", "Thêm các môn học để gắn vào thông báo điểm gửi cho phụ huynh.").className = "muted";
+  form(
+    "Thêm môn học",
+    '<label>Tên môn học<input name="name" required maxlength="80" autocomplete="off" placeholder="Ví dụ: Toán"></label>',
+    "Thêm môn học",
+    ({ name }) => change("addSubject", { name: name.trim() }),
+    { parent: card },
+  );
+  const list = el(card, "div", "");
+  list.className = "class-list";
+  if (!data.subjects.length) {
+    const empty = el(list, "div", "Chưa có môn học. Hãy thêm môn trước khi đăng thông báo điểm.");
+    empty.className = "empty-state";
+    return;
+  }
+  for (const subject of data.subjects) {
+    const row = el(list, "div", "");
+    row.className = "class-row";
+    el(row, "strong", subject.name);
+    el(row, "span", "Dùng cho thông báo điểm của lớp").className = "muted";
+  }
+}
+
 function renderStudents(data) {
   form(
     "Thêm học sinh và tài khoản gia đình",
@@ -522,6 +582,7 @@ function renderStudents(data) {
       const result = await api("import", fields);
       recentAccounts = result.accounts;
       await refresh();
+      setNotice(`Đã tạo ${result.accounts.length} tài khoản học sinh thành công.`);
     },
     { description: "Mỗi lần nhập tối đa 60 học sinh. Số điện thoại 9 hoặc 10 chữ số được dùng làm tên đăng nhập." },
   );
@@ -544,6 +605,73 @@ function renderStudents(data) {
   }
   const list = el(panel, "div", "");
   list.className = "student-list";
+  const selectedIds = new Set();
+  const bulk = el(panel, "section", "");
+  bulk.className = "card student-bulk-toolbar";
+  panel.insertBefore(bulk, list);
+  const bulkHeader = el(bulk, "div", "");
+  bulkHeader.className = "student-bulk-header";
+  const selectAllLabel = el(bulkHeader, "label", "");
+  selectAllLabel.className = "student-select-all";
+  const selectAll = el(selectAllLabel, "input", "");
+  selectAll.type = "checkbox";
+  el(selectAllLabel, "span", "Chọn tất cả trong kết quả hiện tại");
+  const selectedCount = el(bulkHeader, "span", "Chưa chọn học sinh nào.");
+  selectedCount.className = "muted";
+  const bulkActions = el(bulk, "div", "");
+  bulkActions.className = "student-bulk-actions";
+  const hideSelected = button(bulkActions, "Ẩn đã chọn", async () => {
+    const ids = [...selectedIds];
+    await change("studentsVisibility", { ids, hidden: true });
+  }, false, "subtle");
+  const showSelected = button(bulkActions, "Hiện lại đã chọn", async () => {
+    const ids = [...selectedIds];
+    await change("studentsVisibility", { ids, hidden: false });
+  }, false, "subtle");
+  const resetSelected = button(bulkActions, "Cấp lại mật khẩu đã chọn", () => {
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    const resetForm = form(
+      `Cấp lại mật khẩu cho ${ids.length} tài khoản`,
+      '<label>Mật khẩu tạm mới<input name="pass" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>' +
+        '<label>Nhập lại mật khẩu tạm<input name="repeat" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>',
+      "Cấp lại mật khẩu",
+      async ({ pass, repeat }) => {
+        if (!confirm(`Cấp cùng một mật khẩu tạm cho ${ids.length} tài khoản đã chọn? Các phụ huynh sẽ phải đổi mật khẩu khi đăng nhập lần đầu.`)) return;
+        await change("studentsReset", { ids, pass, repeat });
+      },
+      {
+        description: "Mật khẩu tạm này áp dụng cho tất cả tài khoản đã chọn; hãy gửi riêng cho từng gia đình. Mỗi phụ huynh phải đổi mật khẩu khi đăng nhập lần đầu.",
+      },
+    );
+    resetForm.scrollIntoView({ behavior: "smooth", block: "center" });
+    resetForm.elements.pass.focus();
+  });
+  const updateBulkControls = (visibleStudents) => {
+    const selected = data.students.filter((student) => selectedIds.has(student.id));
+    const activeSelected = selected.filter((student) => !student.hidden).length;
+    const hiddenSelected = selected.length - activeSelected;
+    selectedCount.textContent = selected.length
+      ? `Đã chọn ${selected.length} học sinh (${activeSelected} đang hoạt động, ${hiddenSelected} đã ẩn).`
+      : "Chưa chọn học sinh nào.";
+    hideSelected.disabled = activeSelected === 0;
+    showSelected.disabled = hiddenSelected === 0;
+    resetSelected.disabled = selected.length === 0;
+    const checkedCount = visibleStudents.filter((student) => selectedIds.has(student.id)).length;
+    selectAll.disabled = visibleStudents.length === 0;
+    selectAll.checked = visibleStudents.length > 0 && checkedCount === visibleStudents.length;
+    selectAll.indeterminate = checkedCount > 0 && checkedCount < visibleStudents.length;
+  };
+  selectAll.addEventListener("change", () => {
+    for (const student of data.students.filter((entry) =>
+      (visibility.value === "all" || (visibility.value === "hidden") === Boolean(entry.hidden)) &&
+      `${entry.name} ${entry.login} ${entry.parent_name || ""}`.toLocaleLowerCase("vi").includes(search.value.trim().toLocaleLowerCase("vi")),
+    )) {
+      if (selectAll.checked) selectedIds.add(student.id);
+      else selectedIds.delete(student.id);
+    }
+    draw();
+  });
   const draw = () => {
     list.replaceChildren();
     const query = search.value.trim().toLocaleLowerCase("vi");
@@ -551,6 +679,7 @@ function renderStudents(data) {
       (visibility.value === "all" || (visibility.value === "hidden") === Boolean(student.hidden)) &&
       `${student.name} ${student.login} ${student.parent_name || ""}`.toLocaleLowerCase("vi").includes(query),
     );
+    updateBulkControls(visible);
     if (!visible.length) {
       const empty = el(list, "div", "");
       empty.className = "empty-state";
@@ -570,11 +699,22 @@ function renderStudents(data) {
       el(info, "span", `Tài khoản gia đình · ${student.login}`);
       if (student.parent_name) el(info, "span", `Phụ huynh · ${student.parent_name}`);
       if (student.hidden) el(info, "span", "Đã ẩn khỏi danh sách đang hoạt động").className = "student-status";
+      const selectLabel = el(row, "label", "");
+      selectLabel.className = "student-select";
+      const checkbox = el(selectLabel, "input", "");
+      checkbox.type = "checkbox";
+      checkbox.checked = selectedIds.has(student.id);
+      checkbox.setAttribute("aria-label", `Chọn học sinh ${student.name}`);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) selectedIds.add(student.id);
+        else selectedIds.delete(student.id);
+        updateBulkControls(visible);
+      });
       button(card, "Cấp lại mật khẩu", () => {
         const resetForm = form(
           `Cấp lại mật khẩu · ${student.name}`,
-          '<label>Mật khẩu mới<input name="pass" type="password" required minlength="10" maxlength="128" autocomplete="new-password"></label>' +
-            '<label>Nhập lại mật khẩu mới<input name="repeat" type="password" required minlength="10" maxlength="128" autocomplete="new-password"></label>',
+          '<label>Mật khẩu mới<input name="pass" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>' +
+            '<label>Nhập lại mật khẩu mới<input name="repeat" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>',
           "Lưu và kết thúc các phiên cũ",
           (values) => change("reset", { ...values, id: student.id }),
           { description: "Sau khi đăng nhập bằng mật khẩu được cấp, gia đình phải đổi mật khẩu ngay lần đầu." },
@@ -651,6 +791,9 @@ function renderPublishForm(data) {
   const recipientField = data.collaborator
     ? ""
     : `<label>${tab === "Điểm" ? "Học sinh" : "Gửi đến"}<select name="recipient" required></select></label>`;
+  const subjectField = tab === "Điểm"
+    ? '<label>Môn học<select name="subjectId" required><option value="">Chọn môn học</option></select></label>'
+    : "";
   const attachments = data.collaborator
     ? ""
     : '<label>Đính kèm ảnh, PDF, Word hoặc Excel · tối đa 10 MB<input type="file" name="attachment" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"></label>' +
@@ -658,17 +801,19 @@ function renderPublishForm(data) {
   const publishForm = form(
     `Tạo ${tab.toLocaleLowerCase("vi")}`,
       recipientField +
+      subjectField +
       '<label>Ngày cập nhật<input aria-label="Ngày" type="date" name="day" required></label>' +
       '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000" placeholder="Chia sẻ thông tin với gia đình..."></textarea></label>' +
       attachments,
-    "Gửi cho phụ huynh",
-    async ({ recipient, body, day, attachment }) => {
+    "Gửi thông báo",
+    async ({ recipient, subjectId, body, day, attachment }) => {
       const fields = {
         kind: tab,
         target: data.collaborator ? null : Number(recipient) || null,
         body,
         day,
       };
+      if (tab === "Điểm") fields.subjectId = Number(subjectId);
       if (attachment?.size) {
         if (attachment.size > 10_485_760) throw Error("Tệp vượt quá 10 MB.");
         fields.filename = attachment.name;
@@ -686,6 +831,17 @@ function renderPublishForm(data) {
     if (tab !== "Điểm") publishForm.elements.recipient.add(new Option("Cả lớp", "0"));
     for (const student of data.students.filter((entry) => !entry.hidden))
       publishForm.elements.recipient.add(new Option(student.name, String(student.id)));
+  }
+  if (tab === "Điểm") {
+    for (const subject of data.subjects)
+      publishForm.elements.subjectId.add(new Option(subject.name, String(subject.id)));
+    if (!data.subjects.length) {
+      el(publishForm, "p", "Lớp chưa có môn học. Hãy thêm môn học trước khi đăng thông báo điểm.").className = "help";
+      button(publishForm, "Mở màn hình môn học", async () => {
+        tab = "Môn học";
+        await refresh();
+      }, false, "subtle");
+    }
   }
   publishForm.elements.day.value = new Date().toLocaleDateString("sv-SE");
   if (!data.collaborator) {
@@ -741,6 +897,7 @@ function renderPostCard(parent, post, data) {
   el(metadata, "span", post.day.split("-").reverse().join("/"));
   const pill = el(metadata, "span", post.kind);
   pill.className = "pill";
+  if (post.kind === "Điểm") el(metadata, "span", post.subject_name || "Chưa phân môn");
   el(metadata, "span", recipient);
   if (post.author_name) el(metadata, "span", `Từ ${post.author_name}`);
   if (post.hidden) el(metadata, "span", "Đã thu hồi").className = "pill";
@@ -786,6 +943,13 @@ function renderPostCard(parent, post, data) {
 async function change(action, data) {
   await api(action, data);
   await refresh();
+  if (action === "studentsVisibility") {
+    setNotice(`Đã ${data.hidden ? "ẩn" : "hiện lại"} ${data.ids.length} học sinh thành công.`);
+  } else if (action === "studentsReset") {
+    setNotice(`Đã cấp lại mật khẩu cho ${data.ids.length} tài khoản. Hãy gửi mật khẩu tạm riêng cho từng gia đình.`);
+  } else {
+    setNotice("Thao tác đã hoàn tất thành công.");
+  }
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

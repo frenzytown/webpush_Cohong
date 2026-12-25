@@ -24,6 +24,18 @@ function valid(value, maxLength = 100) {
   return typeof value === "string" && value.trim() && value.length <= maxLength;
 }
 
+function studentIds(value) {
+  check(
+    Array.isArray(value) &&
+      value.length > 0 &&
+      value.length <= 500 &&
+      value.every((id) => Number.isSafeInteger(id) && id > 0) &&
+      new Set(value).size === value.length,
+    "Chọn từ 1 đến 500 học sinh hợp lệ",
+  );
+  return value;
+}
+
 function password(value) {
   check(valid(value, 128) && value.length >= 6, "Mật khẩu cần từ 6 đến 128 ký tự");
   const salt = token();
@@ -337,7 +349,7 @@ export async function createApp(db, env = process.env) {
             ).rows
           : [];
         const postSelect =
-          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.body,posts.hidden,posts.filename,author.name AS author_name FROM posts LEFT JOIN users author ON author.id=posts.author WHERE ";
+          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.body,posts.hidden,posts.filename,posts.subject_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
         let postQuery;
         let postParams;
         if (canManageClass) {
@@ -390,6 +402,10 @@ export async function createApp(db, env = process.env) {
               )
             ).rows
           : [];
+        const { rows: subjects } = await db.query(
+          "SELECT id,name FROM subjects WHERE class_id=$1 ORDER BY name",
+          [owner],
+        );
         const room = await db.query("SELECT name FROM users WHERE id=$1", [owner]);
         return send({
           teacher,
@@ -400,6 +416,7 @@ export async function createApp(db, env = process.env) {
           owner,
           classes,
           collaborators,
+          subjects,
           name: user.name,
           parentName: user.parent_name,
           room: room.rows[0].name,
@@ -408,8 +425,8 @@ export async function createApp(db, env = process.env) {
         });
       } else if (action === "password" || action === "reset") {
         check(
-          valid(body.pass, 128) && body.pass.length >= 10 && body.pass === body.repeat,
-          "Mật khẩu mới cần từ 10 đến 128 ký tự và nhập lại chính xác",
+          valid(body.pass, 128) && body.pass.length >= 6 && body.pass === body.repeat,
+          "Mật khẩu mới cần từ 6 đến 128 ký tự và nhập lại chính xác",
         );
         if (action === "reset")
           permit(canManageClass && !archived && (await child(body.id)));
@@ -444,6 +461,54 @@ export async function createApp(db, env = process.env) {
           body.hidden,
           body.id,
         ]);
+      } else if (action === "studentsVisibility" || action === "studentsReset") {
+        permit(canManageClass && !archived);
+        const ids = studentIds(body.ids);
+        if (action === "studentsVisibility") {
+          check(typeof body.hidden === "boolean");
+        } else {
+          check(
+            valid(body.pass, 128) && body.pass.length >= 6 && body.pass === body.repeat,
+            "Mật khẩu mới cần từ 6 đến 128 ký tự và nhập lại chính xác",
+          );
+        }
+        const client = await db.connect();
+        try {
+          await client.query("BEGIN");
+          const placeholders = ids.map((_, index) => `$${index + 2}`).join(",");
+          const { rows: students } = await client.query(
+            `SELECT id FROM users WHERE owner=$1 AND id IN (${placeholders})`,
+            [owner, ...ids],
+          );
+          check(
+            students.length === ids.length,
+            "Một hoặc nhiều học sinh không thuộc lớp đang chọn",
+            404,
+          );
+          if (action === "studentsVisibility") {
+            await client.query(
+              `UPDATE users SET hidden=$1 WHERE owner=$2 AND id IN (${ids.map((_, index) => `$${index + 3}`).join(",")})`,
+              [body.hidden, owner, ...ids],
+            );
+          } else {
+            for (const student of students)
+              await client.query(
+                "UPDATE users SET salt=$1,hash=$2,must_change_password=TRUE WHERE id=$3",
+                [...password(body.pass), student.id],
+              );
+            await client.query(
+              `DELETE FROM sessions WHERE uid IN (${ids.map((_, index) => `$${index + 1}`).join(",")})`,
+              ids,
+            );
+          }
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
+        return send({ updated: ids.length });
       } else if (action === "parentName") {
         permit(!teacher);
         check(valid(body.name, 100));
@@ -455,6 +520,20 @@ export async function createApp(db, env = process.env) {
         permit(canManageClass && !archived);
         check(valid(body.name));
         await db.query("UPDATE users SET name=$1 WHERE id=$2", [body.name, owner]);
+      } else if (action === "addSubject") {
+        permit(teacher && canManageClass && !archived);
+        check(valid(body.name, 80));
+        const name = body.name.trim();
+        const existing = await db.query(
+          "SELECT id FROM subjects WHERE class_id=$1 AND lower(name)=lower($2)",
+          [owner, name],
+        );
+        check(!existing.rowCount, "Môn học đã tồn tại trong lớp", 409);
+        const { rows: created } = await db.query(
+          "INSERT INTO subjects(class_id,name) VALUES($1,$2) RETURNING id,name",
+          [owner, name],
+        );
+        return send(created[0]);
       } else if (action === "publish") {
         permit((canManageClass || collaborator) && !archived);
         if (collaborator)
@@ -474,6 +553,14 @@ export async function createApp(db, env = process.env) {
               ? body.kind !== "Điểm"
               : await child(body.target),
           );
+        if (body.kind === "Điểm") {
+          check(Number.isInteger(body.subjectId), "Hãy chọn môn học cho thông báo điểm");
+          const subject = await db.query(
+            "SELECT id FROM subjects WHERE id=$1 AND class_id=$2",
+            [body.subjectId, owner],
+          );
+          permit(subject.rowCount > 0);
+        } else check(body.subjectId == null, "Chỉ thông báo điểm mới gắn môn học");
         const data = body.file ? Buffer.from(body.file, "base64") : null;
         if (data)
           check(
@@ -483,13 +570,14 @@ export async function createApp(db, env = process.env) {
             "Kiểm tra định dạng và dung lượng tệp",
           );
         await db.query(
-          "INSERT INTO posts(owner,target,kind,day,body,filename,data,author) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+          "INSERT INTO posts(owner,target,kind,day,body,subject_id,filename,data,author) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
           [
             owner,
             body.target,
             body.kind,
             body.day,
             body.body,
+            body.kind === "Điểm" ? body.subjectId : null,
             data ? body.filename : null,
             data,
             user.id,

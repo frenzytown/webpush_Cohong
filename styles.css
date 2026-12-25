@@ -214,6 +214,11 @@ input[type="file"]::file-selector-button { margin-right: 10px; padding: 6px 10px
 }
 .student-card.is-hidden { border-style: dashed; background: #f8fafc; }
 .student-status { color: #8a5a16 !important; font-weight: 650; }
+.student-bulk-toolbar { display: grid; gap: 12px; }
+.student-bulk-header, .student-bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.student-select-all, .student-select { display: inline-flex; align-items: center; gap: 8px; color: #30445e; font-size: 13px; font-weight: 650; }
+.student-select-all input, .student-select input { width: 19px; min-height: 19px; height: 19px; margin: 0; accent-color: var(--blue); }
+.student-select { flex: 0 0 auto; }
 .post-card { border-left: 4px solid var(--cyan); }
 .post-card[data-kind="Điểm"] { border-left-color: #f0a535; }
 .post-card[data-kind="Nhắc học tập"] { border-left-color: #7d72d5; }
@@ -231,6 +236,9 @@ input[type="file"]::file-selector-button { margin-right: 10px; padding: 6px 10px
   font-weight: 700;
 }
 .student-info { flex: 1; min-width: 0; }
+.header-actions .logout-button { border-color: #efc3bf; color: #a53d3d; background: #fff1f0; }
+.header-actions .logout-button:hover { border-color: #e5a39d; background: #ffe5e2; }
+.busy-overlay { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 20px; color: #17345b; background: rgb(11 34 72 / 22%); cursor: wait; font-weight: 700; text-align: center; }
 .student-info strong { display: block; color: var(--navy); }
 .student-info span { color: var(--muted); font-size: 13px; }
 .post-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
