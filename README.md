@@ -6,9 +6,13 @@
 
 1. Cài dependencies bằng `npm ci`.
 2. Cấu hình `DATABASE_URL` trỏ tới PostgreSQL rồi chạy `npm start`; máy chủ lắng nghe trên `0.0.0.0` và cổng `PORT` (mặc định `3000`).
-3. Tạo giáo viên bằng `DATABASE_URL=... bash teacher.sh`. Tạo tài khoản riêng cho mỗi gia đình trong mục Học sinh.
+3. Tạo giáo viên bằng `DATABASE_URL=... bash teacher.sh`; mật khẩu ban đầu là `123456aA@` và giáo viên buộc đổi ở lần đăng nhập đầu tiên. Tài khoản gia đình tạo thủ công hoặc nhập danh sách cũng dùng mật khẩu này và phải đổi ngay lần đầu đăng nhập.
 
-Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Không đưa dữ liệu học sinh vào repository.
+Giáo viên có thể ẩn học sinh khỏi danh sách đang hoạt động rồi lọc danh sách **Đã ẩn** để hiện lại; thao tác này không xóa tài khoản, bài đăng hay lịch sử. Phụ huynh đăng nhập có thể tự cập nhật tên hiển thị trong mục **Tài khoản**; tên này được lưu riêng theo tài khoản gia đình.
+
+Trong **Tài khoản**, chủ lớp có thể lưu trữ/khôi phục lớp; lưu trữ không xóa dữ liệu, phụ huynh vẫn xem được lịch sử và lớp cần được khôi phục trước khi gửi nội dung mới. Chủ lớp cũng có thể thêm giáo viên cộng tác bằng tên đăng nhập và gỡ quyền khi cần. Cộng tác viên chỉ xem được thông báo/nhắc học tập chung và có thể gửi các loại tin đó cho phụ huynh cả lớp; họ không xem danh sách học sinh, điểm, tin riêng hoặc gửi tệp. Phụ huynh nhận push nếu đã cho phép thông báo trên thiết bị.
+
+Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Mật khẩu mặc định được dùng chung nên chỉ gửi riêng cho đúng người nhận; hãy đổi ngay lần đăng nhập đầu và tránh dùng lại mật khẩu này ở nơi khác. Không đưa dữ liệu học sinh vào repository.
 
 ## Deploy Render (ứng dụng) + Aiven (database)
 

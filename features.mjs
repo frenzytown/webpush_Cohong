@@ -15,14 +15,14 @@ export async function features(db, env = process.env) {
     privateKey,
   );
 
-  async function notify(owner, target) {
+  async function notify(owner, target, message = "Tin mới từ giáo viên") {
     const { rows } = await db.query(
       "SELECT endpoint,json FROM subscriptions JOIN users ON uid=id WHERE owner=$1 AND ($2::integer IS NULL OR id=$3)",
       [owner, target, target],
     );
     for (const row of rows)
       push
-        .sendNotification(JSON.parse(row.json), "Tin mới từ giáo viên", {
+        .sendNotification(JSON.parse(row.json), message, {
           TTL: 3600,
           timeout: 10000,
         })

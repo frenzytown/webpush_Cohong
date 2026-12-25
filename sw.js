@@ -1,5 +1,5 @@
-const CACHE = "so-lien-lac-shell-v1";
-const SHELL = ["/", "/app.js", "/styles.css", "/manifest.webmanifest", "/icon192.png"];
+const CACHE = "so-lien-lac-shell-v4";
+const SHELL = ["/", "/huong-dan-cai-dat", "/app.js", "/styles.css", "/manifest.webmanifest", "/icon192.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -18,7 +18,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin || url.pathname === "/api") return;
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("/")));
+    event.respondWith(fetch(request).catch(() => caches.match(url.pathname).then((page) => page || caches.match("/"))));
     return;
   }
   if (!SHELL.includes(url.pathname)) return;

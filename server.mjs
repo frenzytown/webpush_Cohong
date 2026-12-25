@@ -14,6 +14,7 @@ process.umask(0o077);
 
 const token = () => randomBytes(32).toString("hex");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+const DEFAULT_PASSWORD = "123456aA@";
 
 function check(ok, message = "Dữ liệu không hợp lệ", status = 400) {
   if (!ok) throw Object.assign(new Error(message), { status });
@@ -24,7 +25,7 @@ function valid(value, maxLength = 100) {
 }
 
 function password(value) {
-  check(valid(value, 128) && value.length >= 10, "Mật khẩu cần từ 10 đến 128 ký tự");
+  check(valid(value, 128) && value.length >= 6, "Mật khẩu cần từ 6 đến 128 ký tự");
   const salt = token();
   return [salt, scryptSync(value, salt, 64).toString("hex")];
 }
@@ -42,13 +43,17 @@ function verifyPassword(value, salt, stored) {
   );
 }
 
-export async function addTeacher(db, login, name, pass) {
+export async function addTeacher(db, login, name, pass = DEFAULT_PASSWORD) {
   check(valid(login, 50) && valid(name) && !login.match(/\s/));
   const existing = await db.query("SELECT id FROM users WHERE login=$1", [login]);
   check(!existing.rowCount, "Tên đăng nhập đã tồn tại");
-  await db.query(
-    "INSERT INTO users(login,name,owner,salt,hash) VALUES($1,$2,NULL,$3,$4)",
+  const { rows } = await db.query(
+    "INSERT INTO users(login,name,owner,salt,hash,must_change_password) VALUES($1,$2,NULL,$3,$4,TRUE) RETURNING id",
     [login, name, ...password(pass)],
+  );
+  await db.query(
+    "INSERT INTO classes(id,teacher) VALUES($1,$1) ON CONFLICT(id) DO NOTHING",
+    [rows[0].id],
   );
 }
 
@@ -83,12 +88,20 @@ export async function createApp(db, env = process.env) {
         res.setHeader("Content-Type", assets.get(req.url));
         return res.end(readFileSync(req.url.slice(1)));
       }
-      if (req.method === "GET" && ["/", "/app.js"].includes(req.url)) {
+      if (
+        req.method === "GET" &&
+        ["/", "/app.js", "/huong-dan-cai-dat"].includes(req.url)
+      ) {
+        const files = {
+          "/": "index.html",
+          "/app.js": "app.js",
+          "/huong-dan-cai-dat": "install.html",
+        };
         res.setHeader(
           "Content-Type",
-          req.url === "/" ? "text/html; charset=utf-8" : "text/javascript",
+          req.url === "/app.js" ? "text/javascript" : "text/html; charset=utf-8",
         );
-        return res.end(readFileSync(req.url === "/" ? "index.html" : "app.js"));
+        return res.end(readFileSync(files[req.url]));
       }
       res.setHeader("Content-Type", "application/json");
       check(
@@ -156,7 +169,7 @@ export async function createApp(db, env = process.env) {
           now + 43200000,
         ]);
         cookie(sessionToken);
-        return send({});
+        return send({ mustChangePassword: Boolean(user.must_change_password) });
       }
 
       const { rows: sessions } = await db.query(
@@ -165,31 +178,83 @@ export async function createApp(db, env = process.env) {
       );
       const user = sessions[0];
       check(user, "Vui lòng đăng nhập", 401);
+      check(
+        !user.must_change_password || ["password", "logout"].includes(action),
+        "Hãy đổi mật khẩu lần đầu để tiếp tục sử dụng",
+        403,
+      );
       const teacher = user.owner === null;
       const owner = teacher ? (body.classId ?? user.id) : user.owner;
       const permit = (allowed) => check(allowed, "Không có quyền truy cập", 403);
-      if (teacher && owner !== user.id)
-        permit(
-          (
-            await db.query("SELECT id FROM classes WHERE teacher=$1 AND id=$2", [
-              user.id,
-              owner,
-            ])
-          ).rowCount,
-        );
+      const { rows: classRows } = await db.query(
+        "SELECT teacher,archived FROM classes WHERE id=$1",
+        [owner],
+      );
+      const classInfo = classRows[0];
+      permit(classInfo);
+      let collaborator = false;
+      let canManageClass = false;
+      let archived = false;
+      if (teacher) {
+        canManageClass = classInfo.teacher === user.id;
+        if (!canManageClass) {
+          collaborator = Boolean(
+            (
+              await db.query(
+                "SELECT class_id FROM class_collaborators WHERE class_id=$1 AND teacher_id=$2",
+                [owner, user.id],
+              )
+            ).rowCount,
+          );
+          permit(collaborator);
+        }
+        archived = classInfo.archived;
+      } else {
+        archived = classInfo.archived;
+      }
       const child = async (id) =>
         (await db.query("SELECT id FROM users WHERE owner=$1 AND id=$2", [owner, id]))
           .rowCount > 0;
 
-      if (action === "createClass") {
-        permit(teacher);
+      if (action === "archiveClass" || action === "restoreClass") {
+        permit(teacher && canManageClass);
+        check(Number.isInteger(body.id));
+        const { rowCount } = await db.query(
+          "UPDATE classes SET archived=$1 WHERE id=$2 AND teacher=$3",
+          [action === "archiveClass", body.id, user.id],
+        );
+        check(rowCount, "Không tìm thấy lớp", 404);
+        return send({});
+      } else if (action === "addCollaborator") {
+        permit(teacher && canManageClass && !archived);
+        check(valid(body.login, 50) && !body.login.match(/\s/));
+        const { rows: teachers } = await db.query(
+          "SELECT id FROM users WHERE login=$1 AND owner IS NULL AND id<>$2",
+          [body.login, user.id],
+        );
+        check(teachers.length, "Không tìm thấy tài khoản giáo viên", 404);
+        const { rowCount } = await db.query(
+          "INSERT INTO class_collaborators(class_id,teacher_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+          [owner, teachers[0].id],
+        );
+        check(rowCount, "Giáo viên này đã là cộng tác viên", 409);
+      } else if (action === "removeCollaborator") {
+        permit(teacher && canManageClass);
+        check(Number.isInteger(body.id));
+        const { rowCount } = await db.query(
+          "DELETE FROM class_collaborators WHERE class_id=$1 AND teacher_id=$2",
+          [owner, body.id],
+        );
+        check(rowCount, "Không tìm thấy giáo viên cộng tác", 404);
+      } else if (action === "createClass") {
+        permit(teacher && canManageClass && !archived);
         check(valid(body.name));
         const { rows: created } = await db.query(
           "INSERT INTO users(login,name,salt,hash) VALUES(NULL,$1,NULL,NULL) RETURNING id",
           [body.name],
         );
         const id = created[0].id;
-        await db.query("INSERT INTO classes VALUES($1,$2)", [id, user.id]);
+        await db.query("INSERT INTO classes(id,teacher) VALUES($1,$2)", [id, user.id]);
         return send({ id });
       } else if (action === "subscribe") {
         permit(!teacher);
@@ -216,14 +281,14 @@ export async function createApp(db, env = process.env) {
           body.endpoint,
         ]);
       } else if (action === "recognize") {
-        permit(teacher);
+        permit(teacher && canManageClass && !archived);
         check(env.OPENAI_API_KEY, "Chưa cấu hình OPENAI_API_KEY");
         check(/^data:image\/(png|jpeg);base64,/.test(body.file));
         const text = await recognize(body.file);
         check(text, "Không đọc được ảnh. Kiểm tra cấu hình AI.");
         return send({ text });
       } else if (action === "import") {
-        permit(teacher);
+        permit(teacher && canManageClass && !archived);
         check(!body.file || body.file.length < 1400000);
         const list = await rows(body);
         if (/^(stt|họ tên|họ và tên)/i.test(list[0]?.[0])) list.shift();
@@ -239,14 +304,14 @@ export async function createApp(db, env = process.env) {
               .trim()
               .replace(/^(\d{9})$/, "0$1");
             check(/^0\d{9}$/.test(login), "Số điện thoại không hợp lệ: " + login);
-            const pass = randomBytes(12).toString("base64url");
+            const pass = DEFAULT_PASSWORD;
             const { rows: existing } = await client.query(
               "SELECT id FROM users WHERE login=$1",
               [login],
             );
             check(!existing.length, "Tên đăng nhập đã tồn tại");
             await client.query(
-              "INSERT INTO users(login,name,owner,salt,hash) VALUES($1,$2,$3,$4,$5)",
+              "INSERT INTO users(login,name,owner,salt,hash,must_change_password) VALUES($1,$2,$3,$4,$5,TRUE)",
               [login, name, owner, ...password(pass)],
             );
             accounts.push([name, login, pass].join(" · "));
@@ -263,59 +328,104 @@ export async function createApp(db, env = process.env) {
         await db.query("DELETE FROM sessions WHERE token=$1", [key]);
         cookie("");
       } else if (action === "state") {
-        const students = teacher
+        const students = canManageClass
           ? (
               await db.query(
-                "SELECT id,name,login FROM users WHERE owner=$1 ORDER BY name",
+                "SELECT id,name,login,parent_name,hidden FROM users WHERE owner=$1 ORDER BY name",
                 [owner],
               )
             ).rows
           : [];
-        const { rows: posts } = await db.query(
-          "SELECT id,target,kind,day,body,hidden,filename FROM posts WHERE owner=$1 AND ($2::boolean OR (hidden=FALSE AND (target IS NULL OR target=$3))) ORDER BY day DESC,id DESC",
-          [owner, teacher, user.id],
-        );
-        for (const post of posts)
-          post.read = (
-            await db.query(
-              "SELECT uid FROM reads WHERE post=$1 AND ($2::boolean OR uid=$3)",
-              [post.id, teacher, user.id],
-            )
-          ).rows.map((row) => row.uid);
-        const classes = teacher
+        const postSelect =
+          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.body,posts.hidden,posts.filename,author.name AS author_name FROM posts LEFT JOIN users author ON author.id=posts.author WHERE ";
+        let postQuery;
+        let postParams;
+        if (canManageClass) {
+          postQuery = postSelect + "posts.owner=$1 ORDER BY posts.day DESC,posts.id DESC";
+          postParams = [owner];
+        } else if (collaborator) {
+          postQuery =
+            postSelect +
+            "posts.owner=$1 AND posts.target IS NULL AND posts.kind IN ('Thông báo','Nhắc học tập') AND posts.hidden=FALSE ORDER BY posts.day DESC,posts.id DESC";
+          postParams = [owner];
+        } else {
+          postQuery =
+            postSelect +
+            "posts.owner=$1 AND posts.hidden=FALSE AND (posts.target IS NULL OR posts.target=$2) ORDER BY posts.day DESC,posts.id DESC";
+          postParams = [owner, user.id];
+        }
+        const { rows: posts } = await db.query(postQuery, postParams);
+        for (const post of posts) {
+          post.read =
+            canManageClass || !teacher
+              ? (
+                  await db.query(
+                    "SELECT uid FROM reads WHERE post=$1 AND ($2::boolean OR uid=$3)",
+                    [post.id, canManageClass, user.id],
+                  )
+                ).rows.map((row) => row.uid)
+              : [];
+        }
+        let classes = [];
+        if (teacher) {
+          const { rows: ownedClasses } = await db.query(
+            "SELECT classes.id,users.name,classes.archived,FALSE AS shared FROM classes JOIN users ON users.id=classes.id WHERE classes.teacher=$1",
+            [user.id],
+          );
+          const { rows: sharedClasses } = await db.query(
+            "SELECT classes.id,users.name,classes.archived,TRUE AS shared FROM classes JOIN users ON users.id=classes.id JOIN class_collaborators ON class_collaborators.class_id=classes.id WHERE class_collaborators.teacher_id=$1",
+            [user.id],
+          );
+          classes = [...ownedClasses, ...sharedClasses].sort(
+            (left, right) =>
+              Number(left.archived) - Number(right.archived) ||
+              left.name.localeCompare(right.name, "vi"),
+          );
+        }
+        const collaborators = canManageClass
           ? (
               await db.query(
-                "SELECT id,name FROM users WHERE id=$1 OR id IN (SELECT id FROM classes WHERE teacher=$2)",
-                [user.id, user.id],
+                "SELECT u.id,u.login,u.name FROM class_collaborators cc JOIN users u ON u.id=cc.teacher_id WHERE cc.class_id=$1 ORDER BY u.name",
+                [owner],
               )
             ).rows
           : [];
         const room = await db.query("SELECT name FROM users WHERE id=$1", [owner]);
         return send({
           teacher,
+          collaborator,
+          canManageClass,
+          archived,
           publicKey,
           owner,
           classes,
+          collaborators,
           name: user.name,
+          parentName: user.parent_name,
           room: room.rows[0].name,
           students,
           posts,
         });
       } else if (action === "password" || action === "reset") {
-        if (action === "reset") permit(teacher && (await child(body.id)));
+        check(
+          valid(body.pass, 128) && body.pass.length >= 10 && body.pass === body.repeat,
+          "Mật khẩu mới cần từ 10 đến 128 ký tự và nhập lại chính xác",
+        );
+        if (action === "reset")
+          permit(canManageClass && !archived && (await child(body.id)));
         else
           permit(
             valid(body.old, 128) &&
               verifyPassword(body.old, user.salt, user.hash),
           );
         const id = action === "reset" ? body.id : user.id;
-        await db.query("UPDATE users SET salt=$1,hash=$2 WHERE id=$3", [
-          ...password(body.pass),
-          id,
-        ]);
+        await db.query(
+          "UPDATE users SET salt=$1,hash=$2,must_change_password=$3 WHERE id=$4",
+          [...password(body.pass), action === "reset", id],
+        );
         await db.query("DELETE FROM sessions WHERE uid=$1", [id]);
       } else if (action === "student") {
-        permit(teacher);
+        permit(canManageClass && !archived);
         check(valid(body.login, 50) && valid(body.name) && !body.login.match(/\s/));
         const { rows: existing } = await db.query(
           "SELECT id FROM users WHERE login=$1",
@@ -323,25 +433,47 @@ export async function createApp(db, env = process.env) {
         );
         check(!existing.length, "Tên đăng nhập đã tồn tại");
         await db.query(
-          "INSERT INTO users(login,name,owner,salt,hash) VALUES($1,$2,$3,$4,$5)",
-          [body.login, body.name, owner, ...password(body.pass)],
+          "INSERT INTO users(login,name,owner,salt,hash,must_change_password) VALUES($1,$2,$3,$4,$5,TRUE)",
+          [body.login, body.name, owner, ...password(DEFAULT_PASSWORD)],
         );
+      } else if (action === "studentVisibility") {
+        permit(canManageClass && !archived);
+        check(Number.isInteger(body.id) && typeof body.hidden === "boolean");
+        permit(await child(body.id));
+        await db.query("UPDATE users SET hidden=$1 WHERE id=$2", [
+          body.hidden,
+          body.id,
+        ]);
+      } else if (action === "parentName") {
+        permit(!teacher);
+        check(valid(body.name, 100));
+        await db.query("UPDATE users SET parent_name=$1 WHERE id=$2", [
+          body.name.trim(),
+          user.id,
+        ]);
       } else if (action === "room") {
-        permit(teacher);
+        permit(canManageClass && !archived);
         check(valid(body.name));
         await db.query("UPDATE users SET name=$1 WHERE id=$2", [body.name, owner]);
       } else if (action === "publish") {
-        permit(teacher);
+        permit((canManageClass || collaborator) && !archived);
+        if (collaborator)
+          permit(
+            ["Thông báo", "Nhắc học tập"].includes(body.kind) &&
+              body.target === null &&
+              !body.file,
+          );
         check(
           valid(body.body, 5000) &&
             ["Thông báo", "Nhắc học tập", "Điểm"].includes(body.kind) &&
             /^\d{4}-\d\d-\d\d$/.test(body.day),
         );
-        permit(
-          body.target === null
-            ? body.kind !== "Điểm"
-            : await child(body.target),
-        );
+        if (!collaborator)
+          permit(
+            body.target === null
+              ? body.kind !== "Điểm"
+              : await child(body.target),
+          );
         const data = body.file ? Buffer.from(body.file, "base64") : null;
         if (data)
           check(
@@ -351,7 +483,7 @@ export async function createApp(db, env = process.env) {
             "Kiểm tra định dạng và dung lượng tệp",
           );
         await db.query(
-          "INSERT INTO posts(owner,target,kind,day,body,filename,data) VALUES($1,$2,$3,$4,$5,$6,$7)",
+          "INSERT INTO posts(owner,target,kind,day,body,filename,data,author) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
           [
             owner,
             body.target,
@@ -360,20 +492,25 @@ export async function createApp(db, env = process.env) {
             body.body,
             data ? body.filename : null,
             data,
+            user.id,
           ],
         );
-        await notify(owner, body.target);
+        await notify(owner, body.target, `${body.kind} mới từ ${user.name}`);
       } else {
         check(Number.isInteger(body.id));
         const post = (
-          await db.query("SELECT target,hidden FROM posts WHERE id=$1 AND owner=$2", [
+          await db.query("SELECT target,kind,hidden FROM posts WHERE id=$1 AND owner=$2", [
             body.id,
             owner,
           ])
         ).rows[0];
         permit(
           post &&
-            (teacher ||
+            (canManageClass ||
+              (collaborator &&
+                !post.hidden &&
+                post.target === null &&
+                ["Thông báo", "Nhắc học tập"].includes(post.kind)) ||
               (!post.hidden && (post.target === null || post.target === user.id))),
         );
         if (action === "download") {
@@ -391,7 +528,7 @@ export async function createApp(db, env = process.env) {
             user.id,
           ]);
         } else {
-          permit(teacher);
+          permit(canManageClass && !archived);
           if (action === "delete")
             await db.query("DELETE FROM posts WHERE id=$1", [body.id]);
           else if (action === "hide")
@@ -417,7 +554,7 @@ async function main() {
   try {
     if (process.argv[2] === "teacher") {
       await initializeDatabase(db);
-      await addTeacher(db, process.argv[3], process.argv[4], process.env.PASSWORD);
+      await addTeacher(db, process.argv[3], process.argv[4]);
       console.log("Đã tạo tài khoản giáo viên.");
       return;
     }
