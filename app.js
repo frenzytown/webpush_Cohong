@@ -1,6 +1,6 @@
 const $ = (selector) => document.querySelector(selector);
 const panel = $("#panel");
-const tabs = ["Thông báo", "Nhắc học tập", "Điểm"];
+const tabs = ["Thông báo", "Nhắc học tập", "Điểm", "Bình chọn"];
 const roleNames = {
   teacher: "Giáo viên",
   admin: "Quản trị",
@@ -27,6 +27,7 @@ let recentAccounts = [];
 let installPrompt = null;
 let busy = false;
 let busyOverlay = null;
+let lastRefreshedAt = null;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 function setBusy(value) {
@@ -255,6 +256,41 @@ function login() {
   button(aside, "Chia sẻ để cài đặt", shareApp, false, "subtle");
 }
 
+function formattedRefreshTime() {
+  return lastRefreshedAt
+    ? new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" }).format(lastRefreshedAt)
+    : null;
+}
+
+function renderRefreshControl(parent, label, completionMessage) {
+  const control = el(parent, "div", "");
+  control.className = "refresh-control";
+  const refreshed = formattedRefreshTime();
+  const status = el(control, "span", refreshed ? `Cập nhật lúc ${refreshed}` : "Chưa cập nhật");
+  status.className = "refresh-status";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  const refreshButton = el(control, "button", "");
+  refreshButton.type = "button";
+  refreshButton.className = "button subtle refresh-button";
+  refreshButton.setAttribute("aria-label", label);
+  el(refreshButton, "span", "↻").className = "refresh-icon";
+  el(refreshButton, "span", label);
+  refreshButton.addEventListener("click", run(async () => {
+    refreshButton.classList.add("is-refreshing");
+    refreshButton.setAttribute("aria-busy", "true");
+    status.textContent = "Đang cập nhật…";
+    try {
+      await refresh();
+      setNotice(`${completionMessage} Cập nhật lúc ${formattedRefreshTime()}.`);
+    } finally {
+      refreshButton.classList.remove("is-refreshing");
+      refreshButton.removeAttribute("aria-busy");
+    }
+  }));
+  return control;
+}
+
 function renderTools(data) {
   const tools = $("#tools");
   if (data.teacher && data.classes.length > 1) {
@@ -278,10 +314,8 @@ function renderTools(data) {
     }));
   }
   if (installPrompt) button(tools, "⇩ Cài ứng dụng", installApp);
-  button(tools, "⟳ Làm mới", async () => {
-    await refresh();
-    setNotice("Dữ liệu đã được làm mới.");
-  });
+  if (tab !== "Học sinh")
+    renderRefreshControl(tools, "Làm mới dữ liệu", "Dữ liệu đã được làm mới.");
   button(tools, "Đăng xuất", async () => {
     await api("logout");
     login();
@@ -348,6 +382,7 @@ function renderWelcome(data) {
 async function refresh() {
   const data = await api("state");
   if (!data) return;
+  lastRefreshedAt = new Date();
   state = data;
   if (data.teacher && !classId) classId = data.owner;
   if (data.archived && ["Học sinh", "Môn học"].includes(tab)) tab = "Thông báo";
@@ -633,20 +668,43 @@ function renderAccountDirectory(data) {
       ? "Danh sách học sinh/phụ huynh trong lớp đang chọn."
       : "Danh sách giáo viên và ban phụ huynh được gắn với lớp này.",
   ).className = "help";
+  const statusFilter = data.role === "teacher" ? el(card, "select", "") : null;
+  if (statusFilter) {
+    statusFilter.setAttribute("aria-label", "Lọc trạng thái đăng nhập");
+    for (const [value, label] of [
+      ["all", "Tất cả trạng thái"],
+      ["true", "Đang đăng nhập"],
+      ["false", "Chưa đăng nhập"],
+    ]) {
+      const option = el(statusFilter, "option", label);
+      option.value = value;
+    }
+  }
   const list = el(card, "div", "");
   list.className = "admin-user-list";
-  if (!data.accountDirectory?.length) {
-    el(list, "p", "Chưa có tài khoản trong danh sách.").className = "help";
-    return;
-  }
-  for (const account of data.accountDirectory) {
-    const row = el(list, "section", "");
-    row.className = "admin-user-row";
-    const detail = el(row, "div", "");
-    el(detail, "strong", `${account.name || "Chưa có tên"} · ${account.login}`);
-    const className = account.class_name ? ` · Lớp ${account.class_name}` : "";
-    el(detail, "p", `${roleNames[account.account_type] || "Tài khoản"}${className}`).className = "help";
-  }
+  const renderRows = () => {
+    list.replaceChildren();
+    const accounts = (data.accountDirectory || []).filter((account) =>
+      !statusFilter || statusFilter.value === "all" || String(account.is_logged_in) === statusFilter.value,
+    );
+    if (!accounts.length) {
+      el(list, "p", "Chưa có tài khoản phù hợp.").className = "help";
+      return;
+    }
+    for (const account of accounts) {
+      const row = el(list, "section", "");
+      row.className = "admin-user-row";
+      const detail = el(row, "div", "");
+      el(detail, "strong", `${account.name || "Chưa có tên"} · ${account.login}`);
+      const className = account.class_name ? ` · Lớp ${account.class_name}` : "";
+      const loginStatus = statusFilter
+        ? ` · ${account.is_logged_in ? "Đang đăng nhập" : "Chưa đăng nhập"}`
+        : "";
+      el(detail, "p", `${roleNames[account.account_type] || "Tài khoản"}${className}${loginStatus}`).className = "help";
+    }
+  };
+  statusFilter?.addEventListener("change", renderRows);
+  renderRows();
 }
 
 async function renderAccount(data) {
@@ -876,11 +934,14 @@ function renderTimetable(data) {
       "Nhập thời khóa biểu",
       async ({ file }) => {
         if (!(file instanceof File) || !file.size) throw Error("Hãy chọn tệp TSV đã điền.");
-        if (file.size > 1048576) throw Error("Tệp thời khóa biểu tối đa 1 MB.");
-        await change("scheduleImport", { text: await file.text() });
+        if (!/\.(tsv|txt)$/i.test(file.name)) throw Error("Chỉ hỗ trợ tệp TSV hoặc TXT.");
+        if (file.size > MAX_UPLOAD_BYTES) throw Error("Tệp thời khóa biểu tối đa 5 MiB.");
+        const text = await file.text();
+        if (!text.includes("\t") || text.includes("\0")) throw Error("Nội dung tệp không đúng định dạng TSV.");
+        await change("scheduleImport", { text });
       },
       {
-        description: "Tải thời khóa biểu hiện tại, chỉnh sửa tệp TSV rồi nhập lại. Mỗi dòng là một tiết gồm thứ, tiết số, môn học đã đăng ký, giờ bắt đầu/kết thúc và giáo viên phụ trách; thời gian và giáo viên có thể để trống. Tệp nhập chỉ thêm hoặc cập nhật ô thứ-tiết; xóa dòng khỏi tệp không xóa tiết khỏi lịch. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
+        description: "Tải thời khóa biểu hiện tại, chỉnh sửa tệp TSV rồi nhập lại (tối đa 5 MiB). Mỗi dòng là một tiết gồm thứ, tiết số, môn học đã đăng ký, giờ bắt đầu/kết thúc và giáo viên phụ trách; thời gian và giáo viên có thể để trống. Tệp nhập chỉ thêm hoặc cập nhật ô thứ-tiết; xóa dòng khỏi tệp không xóa tiết khỏi lịch. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
       },
     );
     importForm.classList.add("timetable-import-form");
@@ -937,6 +998,47 @@ function renderTimetable(data) {
         el(cell, "span", `GV: ${entry.responsible_teacher}`).className = "timetable-teacher";
       if (data.canManageTimetable && !data.archived) {
         const actions = el(cell, "div", "");
+        actions.className = "timetable-actions";
+        button(actions, "Sửa", () => {
+          scheduleForm.elements.namedItem("id").value = entry.id;
+          scheduleForm.elements.namedItem("weekday").value = entry.weekday;
+          scheduleForm.elements.namedItem("period").value = entry.period;
+          scheduleForm.elements.namedItem("subjectId").value = entry.subject_id ?? "";
+          scheduleForm.elements.namedItem("startTime").value = entry.start_time || "";
+          scheduleForm.elements.namedItem("endTime").value = entry.end_time || "";
+          scheduleForm.elements.namedItem("responsibleTeacher").value = entry.responsible_teacher || "";
+          scheduleDialog.showModal();
+          scheduleForm.elements.namedItem("subjectId").focus();
+        }, false, "subtle");
+        button(actions, "Xóa", async () => {
+          if (confirm(`Xóa ${weekdays[entry.weekday]}, tiết ${entry.period} (${entry.subject})?`))
+            await change("scheduleDelete", { id: entry.id });
+        }, false, "subtle");
+      }
+    }
+  }
+  const mobile = el(card, "div", "");
+  mobile.className = "timetable-mobile";
+  for (let weekday = 1; weekday <= 7; weekday++) {
+    const dayEntries = data.timetable.filter((entry) => entry.weekday === weekday);
+    const day = el(mobile, "section", "");
+    day.className = `timetable-mobile-day${weekday === today ? " is-today" : ""}`;
+    el(day, "h3", weekday === today ? `${weekdays[weekday]} · Hôm nay` : weekdays[weekday]);
+    if (!dayEntries.length) {
+      el(day, "p", "Không có tiết học.").className = "timetable-mobile-empty";
+      continue;
+    }
+    for (const entry of dayEntries) {
+      const lesson = el(day, "article", "");
+      lesson.className = "timetable-mobile-lesson";
+      el(lesson, "span", `Tiết ${entry.period}`).className = "timetable-mobile-period";
+      el(lesson, "strong", entry.subject);
+      if (entry.start_time || entry.end_time)
+        el(lesson, "span", [entry.start_time, entry.end_time].filter(Boolean).join("–")).className = "timetable-time";
+      if (entry.responsible_teacher)
+        el(lesson, "span", `GV: ${entry.responsible_teacher}`).className = "timetable-teacher";
+      if (data.canManageTimetable && !data.archived) {
+        const actions = el(lesson, "div", "");
         actions.className = "timetable-actions";
         button(actions, "Sửa", () => {
           scheduleForm.elements.namedItem("id").value = entry.id;
@@ -1019,7 +1121,7 @@ function renderStudents(data) {
     "Nhập danh sách học sinh",
     '<label>Dán bảng tên và số điện thoại<textarea name="text" rows="5" placeholder="Họ tên\tSố điện thoại\nNguyễn Minh An\t0912345678"></textarea></label>' +
       '<label>Hoặc chọn bảng tính Excel (.xlsx)<input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>' +
-      '<p class="file-note">Tệp tối đa 1 MB. Bảng cần có cột họ tên và số điện thoại; có thể dán trực tiếp từ Excel. Mỗi tài khoản nhận mật khẩu tạm riêng và phải đổi ngay lần đầu đăng nhập.</p>',
+      '<p class="file-note">Tệp tối đa 5 MiB. Bảng cần có cột họ tên và số điện thoại; có thể dán trực tiếp từ Excel. Mỗi tài khoản nhận mật khẩu tạm riêng và phải đổi ngay lần đầu đăng nhập.</p>',
     "Nhập và tạo tài khoản",
     async () => {
       const text = importForm.elements.text.value.trim();
@@ -1028,9 +1130,9 @@ function renderStudents(data) {
       const fields = {};
       if (text) fields.text = text;
       if (file) {
-        if (!/\.xlsx$/i.test(file.name)) throw Error("Chỉ hỗ trợ tệp Excel .xlsx.");
-        if (file.size > 1_000_000) throw Error("Tệp Excel vượt quá 1 MB.");
+        await validateAttachmentFile(file, ["xlsx"]);
         fields.file = (await readDataUrl(file)).split(",")[1];
+        fields.filename = file.name;
       }
       const result = await api("import", fields);
       recentAccounts = result.accounts;
@@ -1049,6 +1151,7 @@ function renderStudents(data) {
   const familyStudents = data.students.filter((student) => (student.account_type || "family") === "family");
   const activeCount = familyStudents.filter((student) => !student.hidden).length;
   el(title, "h2", `Danh sách học sinh · ${activeCount} đang hoạt động · ${familyStudents.length - activeCount} đã ẩn`);
+  renderRefreshControl(title, "Làm mới danh sách", "Danh sách và trạng thái đăng nhập đã được làm mới.");
   const filters = el(heading, "div", "");
   filters.className = "student-filters";
   const search = el(filters, "input", "");
@@ -1078,6 +1181,16 @@ function renderStudents(data) {
     option.value = value;
   }
   visibility.value = "active";
+  const loginStatus = el(filters, "select", "");
+  loginStatus.setAttribute("aria-label", "Lọc trạng thái đăng nhập");
+  for (const [value, label] of [
+    ["all", "Tất cả trạng thái đăng nhập"],
+    ["true", "Đang đăng nhập"],
+    ["false", "Chưa đăng nhập"],
+  ]) {
+    const option = el(loginStatus, "option", label);
+    option.value = value;
+  }
   const list = el(panel, "div", "");
   list.className = "student-table-scroll";
   list.setAttribute("role", "region");
@@ -1131,6 +1244,7 @@ function renderStudents(data) {
     return data.students.filter((student) =>
       (accountType.value === "all" || (student.account_type || "family") === accountType.value) &&
       (visibility.value === "all" || (visibility.value === "hidden") === Boolean(student.hidden)) &&
+      (loginStatus.value === "all" || String(student.is_logged_in) === loginStatus.value) &&
       `${student.name} ${student.login} ${student.parent_name || ""}`.toLocaleLowerCase("vi").includes(query),
     );
   };
@@ -1154,6 +1268,10 @@ function renderStudents(data) {
         ? "Không tìm thấy tài khoản phù hợp."
         : visibility.value === "hidden"
           ? "Không có tài khoản nào đã ẩn."
+          : loginStatus.value !== "all"
+            ? loginStatus.value === "true"
+              ? "Không có tài khoản đang đăng nhập."
+              : "Không có tài khoản chưa đăng nhập."
           : accountType.value === "family"
             ? "Lớp chưa có học sinh nào đang hoạt động."
             : "Không có tài khoản phù hợp với bộ lọc.");
@@ -1163,7 +1281,7 @@ function renderStudents(data) {
     table.className = "student-table";
     const head = el(table, "thead", "");
     const headerRow = el(head, "tr", "");
-    for (const label of ["Chọn", "Học sinh", "Tài khoản", "Loại tài khoản", "Trạng thái", "Thao tác"]) {
+    for (const label of ["Chọn", "Học sinh", "Tài khoản", "Loại tài khoản", "Đăng nhập hiện tại", "Thao tác"]) {
       const cell = el(headerRow, "th", label);
       cell.scope = "col";
     }
@@ -1198,7 +1316,7 @@ function renderStudents(data) {
         admin: "Quản trị",
       };
       el(row, "td", labels[type] || type);
-      el(row, "td", student.hidden ? "Đã ẩn" : "Đang hoạt động").className = student.hidden ? "student-status" : "student-active-status";
+      el(row, "td", student.is_logged_in ? "Đang đăng nhập" : "Chưa đăng nhập").className = student.is_logged_in ? "student-active-status" : "student-offline-status";
       const actions = el(row, "td", "");
       actions.className = "student-row-actions";
       if (type === "family") {
@@ -1213,6 +1331,21 @@ function renderStudents(data) {
           );
           resetForm.elements.pass.focus();
         });
+        if (data.role === "teacher" && data.canCreatePosts && !student.hidden) {
+          button(actions, "Nhắc học tập nhanh", () => openQuickStudentPost(student, "Nhắc học tập", data), false, "subtle quick-action-button quick-reminder-button");
+          const gradeButton = button(
+            actions,
+            "Thông báo điểm nhanh",
+            () => openQuickStudentPost(student, "Điểm", data),
+            false,
+            "subtle quick-action-button quick-grade-button",
+          );
+          gradeButton.disabled = !data.permissions["grades.create"] || !data.subjects.length;
+          if (gradeButton.disabled)
+            gradeButton.title = !data.permissions["grades.create"]
+              ? "Tài khoản chưa được cấp quyền thông báo điểm."
+              : "Hãy thêm môn học trước khi gửi điểm.";
+        }
         button(
           actions,
           student.hidden ? "Hiện lại" : "Ẩn học sinh",
@@ -1226,7 +1359,60 @@ function renderStudents(data) {
   search.addEventListener("input", draw);
   accountType.addEventListener("change", draw);
   visibility.addEventListener("change", draw);
+  loginStatus.addEventListener("change", draw);
   draw();
+}
+
+function openQuickStudentPost(student, kind, data) {
+  if (kind === "Điểm" && !data.subjects.length) {
+    setNotice("Hãy thêm môn học cho lớp trước khi gửi thông báo điểm.");
+    return;
+  }
+  const dialog = el(panel, "dialog", "");
+  dialog.className = "quick-action-dialog";
+  dialog.setAttribute("aria-label", `${kind} nhanh cho ${student.name}`);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  const isGrade = kind === "Điểm";
+  const fields = (isGrade
+    ? '<label>Môn học<select name="subjectId" required><option value="">Chọn môn học</option></select></label>' +
+      '<label>Điểm số<input name="score" type="text" inputmode="decimal" required pattern="(?:10(?:[,.]0{1,2})?|[0-9](?:[,.][0-9]{1,2})?)" placeholder="Ví dụ: 5,6 hoặc 9,5"></label>' +
+      '<label>Nội dung nhận xét (không bắt buộc)<textarea name="body" rows="3" maxlength="5000"></textarea></label>'
+    : '<label>Nội dung nhắc nhở<textarea name="body" rows="3" required maxlength="5000"></textarea></label>' +
+      '<label>Hạn hoàn thành (không bắt buộc)<input type="date" name="dueDay"></label>') +
+    '<label>Ngày cập nhật<input type="date" name="day" required></label>';
+  const postForm = form(
+    `${isGrade ? "Thông báo điểm nhanh" : "Nhắc học tập nhanh"} · ${student.name}`,
+    fields,
+    isGrade ? "Gửi thông báo điểm" : "Gửi nhắc nhở",
+    async (values) => {
+      const post = {
+        kind,
+        target: student.id,
+        body: values.body,
+        day: values.day,
+      };
+      if (isGrade) {
+        post.subjectId = values.subjectId;
+        post.score = values.score;
+      } else {
+        post.dueDay = values.dueDay || null;
+      }
+      await change("publish", post, `Đã gửi ${isGrade ? "thông báo điểm" : "nhắc học tập"} cho ${student.name}.`);
+    },
+    { parent: dialog, className: "quick-action-form", description: "Nội dung chỉ gửi tới tài khoản học sinh/phụ huynh này." },
+  );
+  if (isGrade)
+    for (const subject of data.subjects)
+      postForm.elements.subjectId.add(new Option(subject.name, String(subject.id)));
+  postForm.elements.day.value = new Date().toLocaleDateString("sv-SE");
+  const actions = el(dialog, "div", "");
+  actions.className = "dialog-actions";
+  const closeButton = el(actions, "button", "Đóng");
+  closeButton.type = "button";
+  closeButton.className = "button subtle";
+  closeButton.addEventListener("click", () => dialog.close());
+  dialog.showModal();
+  (isGrade ? postForm.elements.subjectId : postForm.elements.body).focus();
 }
 
 function renderImportResults(accounts) {
@@ -1288,6 +1474,7 @@ function renderPosts(data) {
 
 function renderPublishForm(data) {
   const recipientField = !data.canViewStudents
+    || tab === "Bình chọn"
     ? ""
     : `<label>${tab === "Điểm" ? "Học sinh" : "Gửi đến"}<select name="recipient" required></select></label>`;
   const subjectField = tab === "Điểm"
@@ -1298,11 +1485,13 @@ function renderPublishForm(data) {
     : "";
   const contentField = tab === "Điểm"
     ? '<label>Nội dung nhận xét (không bắt buộc)<textarea name="body" rows="4" maxlength="5000" placeholder="Nhận xét thêm về kết quả..."></textarea></label>'
-    : '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000" placeholder="Nhập thông tin chia sẻ ..."></textarea></label>';
+    : tab === "Bình chọn"
+      ? '<label>Câu hỏi / chủ đề<textarea name="body" rows="3" required maxlength="5000" placeholder="Nhập câu hỏi cần lấy ý kiến"></textarea></label><p class="help">Thành viên trong lớp chọn Đồng ý, Từ chối hoặc Ý kiến khác (tối đa 500 ký tự). Mỗi tài khoản có thể cập nhật lựa chọn của mình.</p>'
+      : '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000" placeholder="Nhập thông tin chia sẻ ..."></textarea></label>';
   const deadlineField = tab === "Nhắc học tập"
     ? '<label>Hạn hoàn thành (không bắt buộc)<input type="date" name="dueDay"></label><p class="help">Hạn còn 2 ngày trở xuống sẽ được tô nổi bật cho gia đình.</p>'
     : "";
-  const attachments = '<label>Đính kèm ảnh, PDF, Word hoặc Excel · tối đa 10 MB<input type="file" name="attachment" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"></label>' +
+  const attachments = tab === "Bình chọn" ? "" : '<label>Đính kèm ảnh, PDF, Word hoặc Excel · tối đa 5 MiB<input type="file" name="attachment" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"></label>' +
       '<p class="file-note">Ảnh bài tập viết tay có thể được nhận dạng để chèn nội dung vào thông báo. Tệp được gửi kèm để phụ huynh tải xuống.</p>';
   const publishForm = form(
     `Tạo ${tab.toLocaleLowerCase("vi")}`,
@@ -1313,11 +1502,11 @@ function renderPublishForm(data) {
       deadlineField +
       contentField +
       attachments,
-    "Gửi thông báo",
+    tab === "Bình chọn" ? "Tạo bình chọn" : "Gửi thông báo",
     async ({ recipient, subjectId, score, body, day, dueDay, attachment }) => {
       const fields = {
         kind: tab,
-        target: !data.canViewStudents || recipient === "0" ? null : recipient || null,
+        target: tab === "Bình chọn" || !data.canViewStudents || recipient === "0" ? null : recipient || null,
         body,
         day,
       };
@@ -1325,19 +1514,21 @@ function renderPublishForm(data) {
       if (tab === "Điểm") fields.subjectId = subjectId;
       if (tab === "Điểm") fields.score = score;
       if (attachment?.size) {
-        if (attachment.size > 10_485_760) throw Error("Tệp vượt quá 10 MB.");
+        await validateAttachmentFile(attachment);
         fields.filename = attachment.name;
         fields.file = (await readDataUrl(attachment)).split(",")[1];
       }
       await change("publish", fields);
     },
     {
-      description: data.canViewStudents
+      description: tab === "Bình chọn"
+        ? "Bình chọn áp dụng cho cả lớp; mỗi tài khoản trong lớp có thể gửi hoặc cập nhật một phiếu."
+        : data.canViewStudents
         ? "Chỉ phụ huynh/học sinh trong lớp được chọn mới xem được nội dung."
         : "Thông báo sẽ được gửi chung cho gia đình trong lớp.",
     },
   );
-  if (data.canViewStudents) {
+  if (data.canViewStudents && tab !== "Bình chọn") {
     if (tab !== "Điểm") publishForm.elements.recipient.add(new Option("Cả lớp", "0"));
     for (const student of data.students.filter((entry) => !entry.hidden))
       publishForm.elements.recipient.add(new Option(student.name, String(student.id)));
@@ -1354,7 +1545,7 @@ function renderPublishForm(data) {
     }
   }
   publishForm.elements.day.value = new Date().toLocaleDateString("sv-SE");
-  {
+  if (tab !== "Bình chọn") {
     const ocrButton = el(publishForm, "button", "✦ Nhận dạng chữ viết tay trong ảnh");
     ocrButton.type = "button";
     ocrButton.className = "button subtle";
@@ -1364,16 +1555,18 @@ function renderPublishForm(data) {
     status.setAttribute("role", "status");
     publishForm.elements.attachment.addEventListener("change", () => {
       const file = publishForm.elements.attachment.files[0];
-      const image = file && ["image/png", "image/jpeg"].includes(file.type);
+      const image = file && ["image/png", "image/jpeg"].includes(file.type) &&
+        /\.(png|jpe?g)$/i.test(file.name) && file.size <= MAX_UPLOAD_BYTES;
       ocrButton.disabled = !image;
       status.textContent = image
         ? "Ảnh đã sẵn sàng. Khi xác nhận nhận dạng, ảnh sẽ được gửi tới OpenAI để xử lý."
-        : "Chọn tệp PNG hoặc JPG để bật nhận dạng.";
+        : "Chọn ảnh PNG/JPG hợp lệ, tối đa 5 MiB, để bật nhận dạng.";
     });
     ocrButton.addEventListener("click", run(async () => {
       const file = publishForm.elements.attachment.files[0];
       if (!file || !["image/png", "image/jpeg"].includes(file.type))
         throw Error("Hãy chọn ảnh PNG hoặc JPG trước.");
+      await validateAttachmentFile(file, ["png", "jpg", "jpeg"]);
       if (!confirm("Ảnh sẽ được tải lên dịch vụ OpenAI để nhận dạng chữ. Chỉ tiếp tục nếu bạn được phép chia sẻ ảnh này.")) return;
       ocrButton.disabled = true;
       status.textContent = "Đang đọc chữ trong ảnh…";
@@ -1430,6 +1623,7 @@ function renderPostCard(parent, post, data) {
   if (post.author_name) el(metadata, "span", `Từ ${post.author_name}`);
   if (post.hidden) el(metadata, "span", "Đã thu hồi").className = "pill";
   if (post.body) el(card, "p", post.body).className = "post-body";
+  if (post.kind === "Bình chọn") renderPollVotePanel(card, post);
   if (post.filename) button(card, `↓ ${post.filename}`, async () => {
     const blob = await api("download", { id: post.id });
     const url = URL.createObjectURL(blob);
@@ -1464,7 +1658,7 @@ function renderPostCard(parent, post, data) {
         false,
         "subtle",
       );
-    button(actions, "Sửa nội dung", () => {
+    if (post.kind !== "Bình chọn") button(actions, "Sửa nội dung", () => {
       const isGrade = post.kind === "Điểm";
       const editForm = form(
         isGrade ? "Chỉnh sửa điểm" : "Chỉnh sửa nội dung",
@@ -1498,6 +1692,90 @@ function renderPostCard(parent, post, data) {
   }
 }
 
+function renderPollVotePanel(parent, post) {
+  const panel = el(parent, "section", "");
+  panel.className = "poll-vote-panel";
+  el(panel, "h3", "Kết quả bình chọn");
+  const labels = { agree: "Đồng ý", decline: "Từ chối", other: "Ý kiến khác" };
+  const counts = post.vote_counts || { agree: 0, decline: 0, other: 0 };
+  const total = Object.values(counts).reduce((sum, value) => sum + Number(value || 0), 0);
+  const results = el(panel, "div", "");
+  results.className = "poll-results";
+  for (const choice of ["agree", "decline", "other"]) {
+    const count = Number(counts[choice] || 0);
+    const percent = total ? Math.round((count / total) * 100) : 0;
+    const row = el(results, "div", "");
+    row.className = `poll-result poll-result-${choice}`;
+    const heading = el(row, "div", "");
+    heading.className = "poll-result-heading";
+    el(heading, "span", labels[choice]);
+    el(heading, "strong", `${count} · ${percent}%`);
+    const track = el(row, "div", "");
+    track.className = "poll-result-track";
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-label", `${labels[choice]}: ${count} phiếu`);
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", String(percent));
+    const bar = el(track, "span", "");
+    bar.style.width = `${percent}%`;
+  }
+  el(panel, "p", `${total} phiếu${total === 1 ? "" : ""}`).className = "poll-total";
+  if (Array.isArray(post.vote_responses) && post.vote_responses.length) {
+    const details = el(panel, "details", "");
+    details.className = "poll-response-details";
+    el(details, "summary", `Xem ${post.vote_responses.length} lựa chọn và ý kiến`);
+    for (const response of post.vote_responses) {
+      const item = el(details, "article", "");
+      item.className = "poll-response";
+      el(item, "strong", `${response.name} · ${labels[response.choice] || "Lựa chọn"}`);
+      if (response.choice === "other") el(item, "p", response.opinion).className = "poll-opinion";
+    }
+  }
+  if (!post.voting_open) {
+    el(panel, "p", "Bình chọn đã đóng.").className = "help";
+    return;
+  }
+  const voteForm = el(panel, "form", "");
+  voteForm.className = "poll-vote-form";
+  const fieldset = el(voteForm, "fieldset", "");
+  el(fieldset, "legend", "Lựa chọn của bạn");
+  for (const [choice, label] of Object.entries(labels)) {
+    const option = el(fieldset, "label", "");
+    option.className = "poll-choice-option";
+    const radio = el(option, "input", "");
+    radio.type = "radio";
+    radio.name = `vote-${post.id}`;
+    radio.value = choice;
+    radio.checked = post.my_vote === choice;
+    el(option, "span", label);
+  }
+  const opinionLabel = el(voteForm, "label", "Ý kiến khác (tối đa 500 ký tự)");
+  opinionLabel.className = "poll-opinion-field";
+  const opinion = el(opinionLabel, "textarea", "");
+  opinion.name = "opinion";
+  opinion.rows = 3;
+  opinion.maxLength = 500;
+  opinion.value = post.my_opinion || "";
+  opinion.placeholder = "Nhập ý kiến của bạn";
+  const syncOpinionField = () => {
+    const otherSelected = voteForm.querySelector(`input[name="vote-${post.id}"]:checked`)?.value === "other";
+    opinionLabel.hidden = !otherSelected;
+    opinion.required = otherSelected;
+  };
+  voteForm.addEventListener("change", syncOpinionField);
+  syncOpinionField();
+  const submit = el(voteForm, "button", post.my_vote ? "Cập nhật lựa chọn" : "Gửi lựa chọn");
+  submit.type = "submit";
+  submit.className = "button primary";
+  voteForm.addEventListener("submit", run(async (event) => {
+    event.preventDefault();
+    const choice = voteForm.querySelector(`input[name="vote-${post.id}"]:checked`)?.value;
+    if (!choice) throw Error("Hãy chọn một phương án.");
+    await change("vote", { id: post.id, choice, opinion: opinion.value }, "Đã lưu bình chọn của bạn.");
+  }));
+}
+
 function reminderDeadlineStatus(dueDay) {
   if (typeof dueDay !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dueDay)) return null;
   const [year, month, day] = dueDay.split("-").map(Number);
@@ -1511,12 +1789,14 @@ function reminderDeadlineStatus(dueDay) {
   return null;
 }
 
-async function change(action, data) {
+async function change(action, data, successMessage = null) {
   const result = await api(action, data);
   if (action === "studentsReset")
     recentAccounts = result.accounts.map(({ login, password }) => `${login} · ${password}`);
   await refresh();
-  if (action === "student") {
+  if (successMessage) {
+    setNotice(successMessage);
+  } else if (action === "student") {
     setNotice(`Đã thêm học sinh. Mật khẩu tạm thời (chỉ hiển thị lần này): ${result.initialPassword}. Phụ huynh phải đổi ngay lần đầu đăng nhập.`);
   } else if (action === "studentsVisibility") {
     setNotice(`Đã ${data.hidden ? "ẩn" : "hiện lại"} ${data.ids.length} học sinh thành công.`);

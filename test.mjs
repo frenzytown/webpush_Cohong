@@ -278,11 +278,6 @@ assert.deepEqual(
   (await migrationDb.query("SELECT post,uid FROM reads")).rows[0],
   { post: migratedPost.id, uid: migratedPost.target },
 );
-assert.equal(
-  (await migrationDb.query("SELECT login_status_known FROM users WHERE login='parent'"))
-    .rows[0].login_status_known,
-  null,
-);
 assert.equal((await migrationDb.query("SELECT keys FROM vapid WHERE id=1")).rows[0].keys, "{}");
 await assert.rejects(
   migrateSqliteToPostgres(legacy, migrationDb, {
@@ -392,7 +387,17 @@ try {
   assert.match(appSource, /validateAttachmentFile/);
   assert.match(appSource, /MAX_UPLOAD_BYTES/);
   assert.match(appSource, /Lọc trạng thái đăng nhập/);
+  assert.match(appSource, /Đăng nhập hiện tại/);
+  assert.match(appSource, /5 MiB/);
+  assert.match(appSource, /function openQuickStudentPost/);
+  assert.match(appSource, /Nhắc học tập nhanh/);
+  assert.match(appSource, /Thông báo điểm nhanh/);
+  assert.match(appSource, /renderRefreshControl/);
+  assert.match(appSource, /Cập nhật lúc/);
   assert.match(stylesSource, /\.timetable-mobile/);
+  assert.match(stylesSource, /\.poll-vote-panel/);
+  assert.match(stylesSource, /\.refresh-control/);
+  assert.match(stylesSource, /\.quick-action-dialog/);
   assert.match(stylesSource, /@media \(max-width: 760px\)/);
   const passwordFormSource = appSource.match(/function renderPasswordForm\(required = false\) \{([\s\S]*?)\n\}/)?.[1];
   assert.ok(passwordFormSource);
@@ -440,9 +445,23 @@ try {
   }
   await firstLogin(t, "t");
   await firstLogin(other, "other");
+  const { rows: teacherSessions } = await db.query(
+    "SELECT expires FROM sessions WHERE uid=(SELECT id FROM users WHERE login='t') ORDER BY expires DESC LIMIT 1",
+  );
+  const sessionTimeRemaining = Number(teacherSessions[0].expires) - Date.now();
+  assert.ok(sessionTimeRemaining > 14399000 && sessionTimeRemaining <= 14400000);
   await t("profile", { name: "Cô Hồng" });
   assert.equal((await t("state")).name, "Cô Hồng");
-  await t("recognize", { file: "data:image/png;base64,YQ==" }, 503);
+  await t("recognize", { file: "data:image/png;base64,iVBORw0KGgo=" }, 503);
+  await t("recognize", { file: "data:image/png;base64,YQ==" }, 400);
+  const oversizedPng = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(5 * 1024 * 1024 - 7),
+  ]);
+  assert.equal(oversizedPng.length, 5 * 1024 * 1024 + 1);
+  await t("recognize", {
+    file: `data:image/png;base64,${oversizedPng.toString("base64")}`,
+  }, 400);
   const familyInitialPasswords = new Map();
   for (const login of ["0912345670", "0912345671"]) {
     const result = await t("student", { login, name: login });
@@ -464,14 +483,16 @@ try {
   );
   assert.ok(teacherDirectoryState.accountDirectory.every(({ account_type }) => account_type === "family"));
   assert.ok(teacherDirectoryState.accountDirectory.every((entry) => !("phone" in entry) && !("email" in entry)));
-  assert.ok(teacherDirectoryState.accountDirectory.every((entry) =>
-    entry.login_status_known === true && entry.has_logged_in === false,
-  ));
+  assert.ok(teacherDirectoryState.accountDirectory.every((entry) => entry.is_logged_in === false));
+  assert.ok(teacherDirectoryState.students.every((entry) => entry.is_logged_in === false));
   await firstLogin(a, "0912345670", familyInitialPasswords.get("0912345670"));
   await firstLogin(b, "0912345671", familyInitialPasswords.get("0912345671"));
   assert.ok((await t("state")).accountDirectory
     .filter((entry) => ["0912345670", "0912345671"].includes(entry.login))
-    .every((entry) => entry.login_status_known === true && entry.has_logged_in === true));
+    .every((entry) => entry.is_logged_in === true));
+  assert.ok((await t("state")).students
+    .filter((entry) => ["0912345670", "0912345671"].includes(entry.login))
+    .every((entry) => entry.is_logged_in === true));
   let familyProfileState = await a("state");
   assert.equal(familyProfileState.phone, null);
   await a("profile", {
@@ -717,6 +738,8 @@ try {
   const importedPassword = imported.accounts[0].split(" · ")[2];
   assert.match(importedPassword, /^[A-Za-z0-9_-]{32}$/);
   assert.notEqual(importedPassword, initialPass);
+  const pollVoter = client();
+  await firstLogin(pollVoter, "0912345678", importedPassword);
   const importedWithDuplicates = await t("import", {
     classId: secondClass,
     text: [
@@ -731,6 +754,11 @@ try {
   assert.match(importedWithDuplicates.accounts[0], /^Học sinh mới · 0912345680 · [A-Za-z0-9_-]{32}$/);
   assert.notEqual(importedWithDuplicates.accounts[0].split(" · ")[2], importedPassword);
   assert.equal(importedWithDuplicates.skipped, 3);
+  await t("import", {
+    classId: secondClass,
+    filename: "khong-phai-excel.xlsx",
+    file: Buffer.from("not a workbook").toString("base64"),
+  }, 400);
   await t(
     "import",
     { classId: secondClass, text: "Minh hợp lệ\t0912345682\nMinh lỗi\tinvalid" },
@@ -748,6 +776,66 @@ try {
   ).id;
   await t("publish", {
     classId: secondClass,
+    kind: "Bình chọn",
+    day: testDay,
+    target: secondStudent,
+    body: "Bình chọn không được nhắm riêng",
+  }, 400);
+  await t("publish", {
+    classId: secondClass,
+    kind: "Bình chọn",
+    day: testDay,
+    target: null,
+    body: "Chọn lịch họp phụ huynh",
+  });
+  const teacherPoll = (await t("state", { classId: secondClass })).posts.find(
+    (post) => post.kind === "Bình chọn" && post.body === "Chọn lịch họp phụ huynh",
+  );
+  assert.ok(teacherPoll);
+  await other("vote", {
+    classId: secondClass,
+    id: teacherPoll.id,
+    choice: "agree",
+  }, 403);
+  await pollVoter("vote", {
+    id: teacherPoll.id,
+    choice: "other",
+    opinion: "Tôi đề xuất khảo sát thêm thời gian.",
+  });
+  let voterPoll = (await pollVoter("state")).posts.find((post) => post.id === teacherPoll.id);
+  assert.deepEqual(voterPoll.vote_counts, { agree: 0, decline: 0, other: 1 });
+  assert.equal(voterPoll.my_vote, "other");
+  assert.equal(voterPoll.my_opinion, "Tôi đề xuất khảo sát thêm thời gian.");
+  assert.equal("vote_responses" in voterPoll, false);
+  const teacherPollWithOpinion = (await t("state", { classId: secondClass })).posts.find(
+    (post) => post.id === teacherPoll.id,
+  );
+  assert.equal(teacherPollWithOpinion.vote_responses[0].opinion, "Tôi đề xuất khảo sát thêm thời gian.");
+  await pollVoter("vote", {
+    id: teacherPoll.id,
+    choice: "other",
+    opinion: "x".repeat(501),
+  }, 400);
+  await pollVoter("vote", { id: teacherPoll.id, choice: "other", opinion: "" }, 400);
+  await pollVoter("vote", { id: teacherPoll.id, choice: "unexpected" }, 400);
+  await pollVoter("vote", { id: teacherPoll.id, choice: "agree" });
+  voterPoll = (await pollVoter("state")).posts.find((post) => post.id === teacherPoll.id);
+  assert.deepEqual(voterPoll.vote_counts, { agree: 1, decline: 0, other: 0 });
+  assert.equal(voterPoll.my_vote, "agree");
+  const teacherOpinion = "x".repeat(500);
+  await t("vote", {
+    classId: secondClass,
+    id: teacherPoll.id,
+    choice: "other",
+    opinion: teacherOpinion,
+  });
+  const finalTeacherPoll = (await t("state", { classId: secondClass })).posts.find(
+    (post) => post.id === teacherPoll.id,
+  );
+  assert.deepEqual(finalTeacherPoll.vote_counts, { agree: 1, decline: 0, other: 1 });
+  assert.equal(finalTeacherPoll.my_opinion, teacherOpinion);
+  await t("publish", {
+    classId: secondClass,
     kind: "Thông báo",
     day: testDay,
     target: null,
@@ -755,7 +843,7 @@ try {
   });
   const exactLimitPdf = Buffer.concat([
     Buffer.from("%PDF-"),
-    Buffer.alloc(5 * 1024 * 1024 - 4),
+    Buffer.alloc(5 * 1024 * 1024 - 5),
   ]);
   await t("publish", {
     classId: secondClass,
@@ -777,7 +865,7 @@ try {
   }, 400);
   const oversizedPdf = Buffer.concat([
     Buffer.from("%PDF-"),
-    Buffer.alloc(5 * 1024 * 1024 - 3),
+    Buffer.alloc(5 * 1024 * 1024 - 4),
   ]);
   await t("publish", {
     classId: secondClass,
@@ -912,7 +1000,7 @@ try {
     target: null,
     body: "Tài liệu chung",
     filename: "guide.pdf",
-    file: Buffer.from("pdf").toString("base64"),
+    file: Buffer.from("%PDF-guide").toString("base64"),
   });
   const sharedGradeId = (
     await db.query("SELECT id FROM posts WHERE class_id=$1 AND body='Điểm riêng'", [secondClass])
@@ -989,7 +1077,7 @@ try {
   const archivedState = await t("state", { classId: secondClass });
   assert.equal(archivedState.archived, true);
   assert.equal(archivedState.students.length, 2);
-  assert.equal(archivedState.posts.length, 8);
+  assert.equal(archivedState.posts.length, 10);
   await t("student", { classId: secondClass, login: "blocked", name: "Blocked", pass }, 403);
   await t("publish", {
     classId: secondClass,
@@ -999,7 +1087,11 @@ try {
     body: "Không thể đăng trong lớp lưu trữ",
   }, 403);
   const family = client();
-  await firstLogin(family, "0912345678", importedPassword);
+  const familyLogin = await family("login", {
+    login: "0912345678",
+    pass: "changed-password",
+  });
+  assert.equal(familyLogin.mustChangePassword, false);
   const familyState = await family("state");
   assert.equal(familyState.archived, true);
   assert.ok(familyState.posts.some((entry) => entry.body === "Nằm trong hai tuần"));
@@ -1049,7 +1141,7 @@ try {
     score: "9",
     subjectId,
     filename: "test.pdf",
-    file: "YWJj",
+    file: Buffer.from("%PDF-abc").toString("base64"),
   };
   await t("publish", post);
   await t("publish", { ...post, target: null }, 403);
@@ -1057,7 +1149,7 @@ try {
   await b("publish", post, 403);
   const { id } = (await a("state")).posts[0];
   assert.equal((await b("state")).posts.length, 0);
-  assert.equal(await a("download", { id }), "abc");
+  assert.equal(await a("download", { id }), "%PDF-abc");
   for (const action of ["download", "read", "hide", "delete"])
     await b(action, { id }, 403);
   await other("edit", { id, body: "", score: "8" }, 403);
@@ -1073,7 +1165,9 @@ try {
   await a("state", {}, 403);
   await a("logout");
   await a("state", {}, 401);
+  assert.equal((await t("state")).accountDirectory.find((entry) => entry.login === "0912345670").is_logged_in, false);
   assert.equal((await a("login", { login: "0912345670", pass: "123456" })).mustChangePassword, true);
+  assert.equal((await t("state")).accountDirectory.find((entry) => entry.login === "0912345670").is_logged_in, true);
   await a("state", {}, 403);
   await a("password", {
     old: "123456",
@@ -1283,6 +1377,34 @@ try {
     body: "Thông báo từ ban phụ huynh",
   });
   assert.ok((await teacherAgain("state", { classId: secondClass })).posts.some((entry) => entry.body === "Thông báo từ ban phụ huynh"));
+  await committee("publish", {
+    kind: "Bình chọn",
+    day: testDay,
+    target: null,
+    body: "Bình chọn do Ban phụ huynh tạo",
+  });
+  const committeePoll = (await committee("state")).posts.find(
+    (post) => post.kind === "Bình chọn" && post.body === "Bình chọn do Ban phụ huynh tạo",
+  );
+  assert.ok(committeePoll);
+  await pollVoter("vote", { id: committeePoll.id, choice: "decline" });
+  await committee("vote", { id: committeePoll.id, choice: "agree" });
+  assert.equal(
+    (await committee("state")).posts.find((post) => post.id === committeePoll.id).my_vote,
+    "agree",
+  );
+  assert.equal(
+    (await teacherAgain("state", { classId: secondClass })).posts.find(
+      (post) => post.id === committeePoll.id,
+    ).vote_counts.agree,
+    1,
+  );
+  assert.equal(
+    (await teacherAgain("state", { classId: secondClass })).posts.find(
+      (post) => post.id === committeePoll.id,
+    ).vote_counts.decline,
+    1,
+  );
   assert.ok((await teacherAgain("state", { classId: secondClass })).students.some((entry) => entry.account_type === "committee"));
   await committee("scheduleImport", {
     text: "Thứ\tTiết\tMôn học\n1\t12\tVăn học",

@@ -529,4 +529,15 @@ export async function initializeDatabase(db, options = {}) {
       ]);
   }
   await migrateIdsToUuid(db, options);
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS poll_votes(
+      post UUID NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      uid UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      choice TEXT NOT NULL CHECK(choice IN ('agree','decline','other')),
+      opinion TEXT NOT NULL DEFAULT '',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(post,uid),
+      CHECK((choice='other' AND opinion<>'') OR (choice<>'other' AND opinion=''))
+    )
+  `);
 }

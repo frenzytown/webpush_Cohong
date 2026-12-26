@@ -25,6 +25,7 @@ const temporaryPassword = () => randomBytes(24).toString("base64url");
 const BULK_RESET_PASSWORD = "123456aA@";
 const MAX_API_BODY_BYTES = 15 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const SESSION_DURATION_MS = 4 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 60000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS_PER_WINDOW = 12;
@@ -163,7 +164,7 @@ export async function addTeacher(db, login, name, pass = temporaryPassword()) {
   check(!existing.rowCount, "Tên đăng nhập đã tồn tại");
   const id = randomUUID();
   const { rows } = await db.query(
-    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,'teacher',$4,$5,TRUE,TRUE) RETURNING id",
+    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,'teacher',$4,$5,TRUE) RETURNING id",
     [id, login, name, ...password(pass)],
   );
   await db.query(
@@ -179,7 +180,7 @@ export async function addAdmin(db, login, name, pass = temporaryPassword()) {
   check(!existing.rowCount, "Tên đăng nhập đã tồn tại");
   const id = randomUUID();
   const { rows } = await db.query(
-    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,'admin',$4,$5,TRUE,TRUE) RETURNING id",
+    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,'admin',$4,$5,TRUE) RETURNING id",
     [id, login, name, ...password(pass)],
   );
   return pass;
@@ -307,7 +308,7 @@ export async function createApp(db, env = process.env) {
           "sid=" +
             value +
             "; HttpOnly; SameSite=Strict; Path=/; Max-Age=" +
-            (value ? 43200 : 0) +
+            (value ? SESSION_DURATION_MS / 1000 : 0) +
             (env.ORIGIN?.startsWith("https:") ? "; Secure" : ""),
         );
 
@@ -357,10 +358,6 @@ export async function createApp(db, env = process.env) {
           401,
         );
         attempts.delete(loginAddress(ip, body.login));
-        await db.query(
-          "UPDATE users SET login_status_known=TRUE,last_login_at=$1 WHERE id=$2",
-          [new Date(now), user.id],
-        );
         const sessionToken = token();
         await db.query("DELETE FROM sessions WHERE expires<=$1 OR token=$2", [
           now,
@@ -369,7 +366,7 @@ export async function createApp(db, env = process.env) {
         await db.query("INSERT INTO sessions(token,uid,expires) VALUES($1,$2,$3)", [
           digest(sessionToken),
           user.id,
-          now + 43200000,
+          now + SESSION_DURATION_MS,
         ]);
         cookie(sessionToken);
         return send({ mustChangePassword: Boolean(user.must_change_password) });
@@ -541,7 +538,7 @@ export async function createApp(db, env = process.env) {
         check(!(await db.query("SELECT id FROM users WHERE login=$1", [body.login])).rowCount, "Tên đăng nhập đã tồn tại", 409);
         const initialPassword = temporaryPassword();
         await db.query(
-          "INSERT INTO users(id,login,name,class_id,account_type,phone,email,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,$4,'committee',$5,$6,$7,$8,TRUE,TRUE)",
+          "INSERT INTO users(id,login,name,class_id,account_type,phone,email,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'committee',$5,$6,$7,$8,TRUE)",
           [randomUUID(), body.login, body.name, classId, body.phone || null, body.email || null, ...password(initialPassword)],
         );
         return send({ initialPassword });
@@ -658,12 +655,12 @@ export async function createApp(db, env = process.env) {
         ]);
       } else if (action === "recognize") {
         permit(canManageStudents && !archived);
+        check(imageDataUrl(body.file), "Ảnh không đúng định dạng hoặc vượt quá 5 MiB");
         check(
           env.OPENAI_API_KEY && env.OPENAI_ALLOW_IMAGE_UPLOAD === "true",
           "OCR bị tắt. Chỉ quản trị viên hệ thống mới nên bật OPENAI_ALLOW_IMAGE_UPLOAD sau khi đánh giá quyền chia sẻ ảnh.",
           503,
         );
-        check(imageDataUrl(body.file), "Ảnh không đúng định dạng hoặc vượt quá 5 MiB");
         const text = await recognize(body.file);
         check(text, "Không đọc được ảnh. Kiểm tra cấu hình AI.");
         return send({ text });
@@ -700,7 +697,7 @@ export async function createApp(db, env = process.env) {
           for (const { name, login } of students) {
             const pass = temporaryPassword();
             await client.query(
-              "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE,TRUE)",
+              "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE)",
               [randomUUID(), login, name, owner, ...password(pass)],
             );
             accounts.push([name, login, pass].join(" · "));
@@ -718,19 +715,26 @@ export async function createApp(db, env = process.env) {
         cookie("");
       } else if (action === "state") {
         const [firstRecentDay, lastRecentDay] = recentDayBounds();
+        const activeSessions = teacher
+          ? await db.query("SELECT DISTINCT uid FROM sessions WHERE expires>$1", [now])
+          : { rows: [] };
+        const activeUserIds = new Set(activeSessions.rows.map(({ uid }) => uid));
         const students = canViewStudents
           ? (
               await db.query(
                 `SELECT id,name,login,parent_name,hidden,account_type,${canViewContacts ? "phone,email" : "NULL::text AS phone,NULL::text AS email"} FROM users WHERE class_id=$1 ORDER BY name`,
                 [owner],
               )
-            ).rows
+            ).rows.map((student) => ({
+              ...student,
+              is_logged_in: activeUserIds.has(student.id),
+            }))
           : [];
         const activeStudentCount = students.filter(
           (student) => (student.account_type || "family") === "family" && !student.hidden,
         ).length;
         const postSelect =
-          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.due_day,posts.body,posts.score,posts.pinned,posts.hidden,posts.filename,posts.subject_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
+          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.due_day,posts.body,posts.score,posts.pinned,posts.hidden,posts.filename,posts.subject_id,posts.author AS author_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
         let postQuery;
         let postParams;
         if (canManageClass) {
@@ -766,6 +770,32 @@ export async function createApp(db, env = process.env) {
                   )
                 ).rows.map((row) => row.uid)
               : [];
+          if (post.kind === "Bình chọn") {
+            post.vote_counts = { agree: 0, decline: 0, other: 0 };
+            const { rows: voteCounts } = await db.query(
+              "SELECT choice,COUNT(*) AS count FROM poll_votes WHERE post=$1 GROUP BY choice",
+              [post.id],
+            );
+            for (const vote of voteCounts) post.vote_counts[vote.choice] = Number(vote.count);
+            const { rows: [myVote] } = await db.query(
+              "SELECT choice,opinion FROM poll_votes WHERE post=$1 AND uid=$2",
+              [post.id, user.id],
+            );
+            post.my_vote = myVote?.choice || null;
+            post.my_opinion = myVote?.opinion || "";
+            post.voting_open = !archived && !post.hidden && isRecentDay(post.day);
+            if (canManagePosts || post.author_id === user.id) {
+              const { rows: voteResponses } = await db.query(
+                "SELECT users.name,users.parent_name,votes.choice,votes.opinion FROM poll_votes votes JOIN users ON users.id=votes.uid WHERE votes.post=$1 ORDER BY users.name",
+                [post.id],
+              );
+              post.vote_responses = voteResponses.map((vote) => ({
+                ...vote,
+                name: vote.parent_name || vote.name,
+              }));
+            }
+          }
+          delete post.author_id;
         }
         let classes = [];
         if (teacher) {
@@ -824,14 +854,12 @@ export async function createApp(db, env = process.env) {
         let accountDirectory = adminUsers;
         if (role === "teacher") {
           const { rows } = await db.query(
-            "SELECT users.id,users.login,users.name,users.account_type,users.login_status_known,users.last_login_at,classes.name AS class_name FROM users JOIN classes ON classes.id=users.class_id WHERE users.class_id=$1 AND users.account_type='family' ORDER BY users.name,users.login",
+            "SELECT users.id,users.login,users.name,users.account_type,classes.name AS class_name FROM users JOIN classes ON classes.id=users.class_id WHERE users.class_id=$1 AND users.account_type='family' ORDER BY users.name,users.login",
             [owner],
           );
           accountDirectory = rows.map((account) => ({
             ...account,
-            has_logged_in: account.login_status_known == null
-              ? null
-              : Boolean(account.last_login_at),
+            is_logged_in: activeUserIds.has(account.id),
           }));
         } else if (role === "committee") {
           const { rows } = await db.query(
@@ -907,7 +935,7 @@ export async function createApp(db, env = process.env) {
         );
         const initialPassword = temporaryPassword();
         await db.query(
-          "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE,TRUE)",
+          "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE)",
           [randomUUID(), login, name, owner, ...password(initialPassword)],
         );
         return send({ initialPassword });
@@ -1054,7 +1082,9 @@ export async function createApp(db, env = process.env) {
       } else if (action === "scheduleImport") {
         permit(canManageTimetable && !archived);
         check(
-          typeof body.text === "string" && Buffer.byteLength(body.text, "utf8") <= MAX_UPLOAD_BYTES,
+          typeof body.text === "string" &&
+            !body.text.includes("\0") &&
+            Buffer.byteLength(body.text, "utf8") <= MAX_UPLOAD_BYTES,
           "Chọn tệp TSV hợp lệ, dung lượng tối đa 5 MiB",
         );
         let scheduleRows = (await rows({ text: body.text }))
@@ -1153,7 +1183,7 @@ export async function createApp(db, env = process.env) {
       } else if (action === "publish") {
         permit(canCreatePosts);
         check(
-          ["Thông báo", "Nhắc học tập", "Điểm"].includes(body.kind) &&
+          ["Thông báo", "Nhắc học tập", "Điểm", "Bình chọn"].includes(body.kind) &&
             /^\d{4}-\d\d-\d\d$/.test(body.day),
         );
         check(
@@ -1174,6 +1204,7 @@ export async function createApp(db, env = process.env) {
             : "Dữ liệu không hợp lệ",
         );
         check(body.target == null || isUuid(body.target), "Mã học sinh không hợp lệ");
+        check(body.kind !== "Bình chọn" || body.target == null, "Bình chọn chỉ áp dụng cho cả lớp");
         permit(
           body.target === null
             ? body.kind !== "Điểm"
@@ -1230,6 +1261,27 @@ export async function createApp(db, env = process.env) {
           body.id,
           owner,
         ]);
+      } else if (action === "vote") {
+        permit(hasPermission("posts.view") && !archived);
+        check(isUuid(body.id), "Mã bình chọn không hợp lệ");
+        const { rows: [post] } = await db.query(
+          "SELECT target,kind,hidden,day FROM posts WHERE id=$1 AND class_id=$2",
+          [body.id, owner],
+        );
+        permit(post);
+        check(post.kind === "Bình chọn" && post.target === null, "Không tìm thấy bình chọn", 404);
+        check(!post.hidden && isRecentDay(post.day), "Bình chọn đã đóng", 403);
+        check(["agree", "decline", "other"].includes(body.choice), "Hãy chọn một phương án");
+        const opinion = body.choice === "other" ? body.opinion : "";
+        check(
+          body.choice !== "other" ||
+            (typeof opinion === "string" && opinion.trim().length > 0 && opinion.length <= 500),
+          "Ý kiến khác phải có nội dung và tối đa 500 ký tự",
+        );
+        await db.query(
+          "INSERT INTO poll_votes(post,uid,choice,opinion) VALUES($1,$2,$3,$4) ON CONFLICT(post,uid) DO UPDATE SET choice=EXCLUDED.choice,opinion=EXCLUDED.opinion,updated_at=CURRENT_TIMESTAMP",
+          [body.id, user.id, body.choice, opinion],
+        );
       } else {
         check(isUuid(body.id));
         const post = (
@@ -1265,6 +1317,7 @@ export async function createApp(db, env = process.env) {
           else if (action === "hide")
             await db.query("UPDATE posts SET hidden=NOT hidden WHERE id=$1", [body.id]);
           else if (action === "edit") {
+            check(post.kind !== "Bình chọn", "Không thể sửa nội dung bình chọn; hãy thu hồi và tạo bình chọn mới");
             if (post.kind === "Điểm") {
               const content = body.body ?? "";
               const score = parseScore(body.score);
