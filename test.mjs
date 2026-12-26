@@ -423,17 +423,22 @@ try {
   assert.equal(familyProfileState.phone, null);
   await a("profile", {
     name: "Nguyễn Thị An",
+    studentName: "Nguyễn Minh An",
     phone: "0901234567",
     email: "family@example.com",
   });
   familyProfileState = await a("state");
   assert.equal(familyProfileState.phone, "0901234567");
   assert.equal(familyProfileState.email, "family@example.com");
-  assert.equal(familyProfileState.name, "0912345670");
+  assert.equal(familyProfileState.name, "Nguyễn Minh An");
   assert.equal(familyProfileState.parentName, "Nguyễn Thị An");
   await a("profile", { name: "   " }, 400);
+  await a("profile", { studentName: "   " }, 400);
+  await t("profile", { studentName: "Không được phép" }, 403);
   const target = (await t("state")).students.find((student) => student.login === "0912345670").id;
   assert.equal((await t("state")).students.find((student) => student.id === target).email, "family@example.com");
+  assert.equal((await t("state")).students.find((student) => student.id === target).name, "Nguyễn Minh An");
+  assert.equal((await b("state")).name, "0912345671");
   assert.equal((await a("state")).parentName, "Nguyễn Thị An");
   await a("parentName", { name: "Nguyễn Thị An" });
   assert.equal((await a("state")).parentName, "Nguyễn Thị An");

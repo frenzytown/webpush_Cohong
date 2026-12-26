@@ -496,15 +496,34 @@ export async function createApp(db, env = process.env) {
         );
         return send({ initialPassword });
       } else if (action === "profile") {
+        if (body.studentName !== undefined) permit(role === "family");
         check(
           (body.name === undefined || valid(body.name, 100)) &&
+            (body.studentName === undefined || valid(body.studentName, 100)) &&
             (body.phone == null || body.phone === "" ||
             (typeof body.phone === "string" && body.phone.length <= 30 && /^[+\d\s().-]+$/.test(body.phone))) &&
             (body.email == null || body.email === "" ||
               (typeof body.email === "string" && body.email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email))),
           "Tên, số điện thoại hoặc email không hợp lệ",
         );
-        if (body.name === undefined) {
+        if (role === "family") {
+          const updates = [];
+          const values = [];
+          if (body.studentName !== undefined) {
+            values.push(body.studentName.trim());
+            updates.push(`name=$${values.length}`);
+          }
+          if (body.name !== undefined) {
+            values.push(body.name.trim());
+            updates.push(`parent_name=$${values.length}`);
+          }
+          values.push(body.phone || null);
+          updates.push(`phone=$${values.length}`);
+          values.push(body.email || null);
+          updates.push(`email=$${values.length}`);
+          values.push(user.id);
+          await db.query(`UPDATE users SET ${updates.join(",")} WHERE id=$${values.length}`, values);
+        } else if (body.name === undefined) {
           await db.query("UPDATE users SET phone=$1,email=$2 WHERE id=$3", [body.phone || null, body.email || null, user.id]);
         } else {
           const nameColumn = role === "family" ? "parent_name" : "name";

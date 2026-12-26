@@ -657,7 +657,10 @@ async function renderAccount(data) {
   }
   const contactForm = form(
     "Thông tin liên hệ của tôi",
-    `<label>${data.role === "family" ? "Tên phụ huynh hoặc người giám hộ" : "Tên hiển thị"}<input name="name" required maxlength="100" autocomplete="name"></label>` +
+    (data.role === "family"
+      ? '<label>Tên học sinh<input name="studentName" required maxlength="100" autocomplete="name"></label>' +
+        '<label>Tên phụ huynh hoặc người giám hộ<input name="name" required maxlength="100" autocomplete="name"></label>'
+      : '<label>Tên hiển thị<input name="name" required maxlength="100" autocomplete="name"></label>') +
       '<label>Số điện thoại (không bắt buộc)<input name="phone" type="tel" maxlength="30" autocomplete="tel"></label>' +
       '<label>Email (không bắt buộc)<input name="email" type="email" maxlength="254" autocomplete="email"></label>',
     "Lưu thông tin liên hệ",
@@ -667,10 +670,11 @@ async function renderAccount(data) {
       setNotice("Đã cập nhật thông tin liên hệ.");
     },
     { description: data.role === "family"
-      ? "Tên này dùng trong lời chào của gia đình; thông tin liên hệ chỉ bạn và quản trị xem được, giáo viên phụ trách xem được khi có quyền phù hợp."
+      ? "Bạn có thể cập nhật tên học sinh, tên phụ huynh/người giám hộ và thông tin liên hệ."
       : "Bạn có thể cập nhật tên hiển thị và thông tin liên hệ. Số điện thoại/email chỉ bạn và quản trị xem được; giáo viên phụ trách lớp xem được khi có quyền phù hợp." },
   );
   contactForm.elements.name.value = data.role === "family" ? data.parentName || "" : data.name || "";
+  if (data.role === "family") contactForm.elements.studentName.value = data.name || "";
   contactForm.elements.phone.value = data.phone || "";
   contactForm.elements.email.value = data.email || "";
   if (data.role === "admin") {
