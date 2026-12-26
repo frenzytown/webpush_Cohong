@@ -8,6 +8,7 @@ import {
 } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
 import { features, rows, recognize } from "./features.mjs";
 import {
   createPool,
@@ -157,6 +158,24 @@ export async function createApp(db, env = process.env) {
   const attempts = new Map();
   let lastAttemptSweep = 0;
   const port = Number(env.PORT || 3000);
+  const assetDefinitions = {
+    "/": ["index.html", "text/html; charset=utf-8", true],
+    "/huong-dan-cai-dat": ["install.html", "text/html; charset=utf-8", true],
+    "/app.js": ["app.js", "text/javascript; charset=utf-8", true],
+    "/sw.js": ["sw.js", "text/javascript; charset=utf-8", true],
+    "/styles.css": ["styles.css", "text/css; charset=utf-8", true],
+    "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json", true],
+    "/icon.png": ["icon.png", "image/png", false],
+    "/icon192.png": ["icon192.png", "image/png", false],
+  };
+  const staticAssets = new Map(
+    Object.entries(assetDefinitions).map(([url, [file, contentType, compress]]) => {
+      const body = readFileSync(file);
+      const gzipBody = compress ? gzipSync(body) : null;
+      const etag = (value) => `"${createHash("sha256").update(value).digest("base64url")}"`;
+      return [url, { body, gzipBody, contentType, etag: etag(body), gzipEtag: gzipBody && etag(gzipBody) }];
+    }),
+  );
   const loginAddress = (ip, login) =>
     `${ip || "unknown"}\0${typeof login === "string" ? login.trim().toLowerCase().slice(0, 100) : "invalid"}`;
 
@@ -191,31 +210,25 @@ export async function createApp(db, env = process.env) {
         res.setHeader("Content-Type", "application/json");
         return send({ status: "ok" });
       }
-      const assets = new Map([
-        ["/sw.js", "text/javascript"],
-        ["/styles.css", "text/css; charset=utf-8"],
-        ["/manifest.webmanifest", "application/manifest+json"],
-        ["/icon.png", "image/png"],
-        ["/icon192.png", "image/png"],
-      ]);
-      if (req.method === "GET" && assets.has(req.url)) {
-        res.setHeader("Content-Type", assets.get(req.url));
-        return res.end(readFileSync(req.url.slice(1)));
-      }
-      if (
-        req.method === "GET" &&
-        ["/", "/app.js", "/huong-dan-cai-dat"].includes(req.url)
-      ) {
-        const files = {
-          "/": "index.html",
-          "/app.js": "app.js",
-          "/huong-dan-cai-dat": "install.html",
-        };
-        res.setHeader(
-          "Content-Type",
-          req.url === "/app.js" ? "text/javascript" : "text/html; charset=utf-8",
-        );
-        return res.end(readFileSync(files[req.url]));
+      if (req.method === "GET" && staticAssets.has(req.url)) {
+        const asset = staticAssets.get(req.url);
+        const acceptsGzip = Boolean(asset.gzipBody) &&
+          (req.headers["accept-encoding"] || "").split(",").some((encoding) => {
+            const [name, ...parameters] = encoding.trim().toLowerCase().split(";");
+            return name === "gzip" && !parameters.some((parameter) => /^q=0(?:\.0*)?$/.test(parameter.trim()));
+          });
+        const body = acceptsGzip ? asset.gzipBody : asset.body;
+        const etag = acceptsGzip ? asset.gzipEtag : asset.etag;
+        res.setHeader("Content-Type", asset.contentType);
+        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+        res.setHeader("ETag", etag);
+        res.setHeader("Vary", "Accept-Encoding");
+        if ((req.headers["if-none-match"] || "").split(",").map((value) => value.trim()).includes(etag)) {
+          res.statusCode = 304;
+          return res.end();
+        }
+        if (acceptsGzip) res.setHeader("Content-Encoding", "gzip");
+        return res.end(body);
       }
       res.setHeader("Content-Type", "application/json");
       check(

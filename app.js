@@ -43,17 +43,21 @@ function setBusy(value) {
   }
 }
 
-function run(fn) {
+function run(fn, withOverlay = true) {
   return async (event) => {
     event?.preventDefault();
     if (busy) return;
-    busy = true;
+    if (withOverlay) busy = true;
     $("#error").textContent = "";
     $("#notice").textContent = "";
-    setBusy(true);
+    if (withOverlay) setBusy(true);
     try {
       await fn(event);
     } catch (error) {
+      if (!state) {
+        panel.replaceChildren();
+        panel.removeAttribute("aria-busy");
+      }
       const errorBox = $("#error");
       errorBox.replaceChildren(document.createTextNode(error.message || "Đã có lỗi xảy ra. Vui lòng thử lại."));
       if (error.status === 403)
@@ -64,8 +68,10 @@ function run(fn) {
         }, false, "logout-button");
       $("#error").scrollIntoView({ block: "nearest" });
     } finally {
-      busy = false;
-      setBusy(false);
+      if (withOverlay) {
+        busy = false;
+        setBusy(false);
+      }
     }
   };
 }
@@ -114,6 +120,7 @@ function button(parent, text, fn, active = false, extraClass = "") {
 function reset() {
   for (const selector of ["#tabNav", "#tools", "#identity", "#panel", "#error", "#notice"])
     $(selector).replaceChildren();
+  panel.removeAttribute("aria-busy");
 }
 
 function form(title, fields, submit, fn, options = {}) {
@@ -570,6 +577,13 @@ function renderPasswordForm(required = false) {
     $("#identity").textContent = "Đổi mật khẩu để bảo vệ tài khoản";
     el(panel, "h2", "Đổi mật khẩu lần đầu");
     el(panel, "p", "Để bảo vệ tài khoản, bạn cần tạo mật khẩu riêng trước khi sử dụng các chức năng khác.").className = "muted";
+    const actions = el(panel, "div", "");
+    actions.className = "header-actions";
+    button(actions, "Đăng xuất", async () => {
+      await api("logout");
+      login();
+      setNotice("Đã đăng xuất thành công.");
+    }, false, "logout-button");
   }
   form(
     "Đổi mật khẩu",
@@ -1383,4 +1397,4 @@ window.addEventListener("beforeinstallprompt", (event) => {
   installPrompt = event;
   if (state) refresh();
 });
-run(refresh)();
+run(refresh, false)();

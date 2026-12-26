@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { request as httpRequest } from "node:http";
 import { networkInterfaces } from "node:os";
 import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
 import { Client } from "pg";
 import { DataType, newDb } from "pg-mem";
 import { addAdmin, addTeacher, createApp } from "./server.mjs";
@@ -20,6 +22,22 @@ function makeMemoryDb(options) {
     implementation: () => randomUUID(),
   });
   return memory;
+}
+
+function rawGet(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(url, { headers }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => resolve({
+        statusCode: response.statusCode,
+        headers: response.headers,
+        body: Buffer.concat(chunks),
+      }));
+    });
+    request.on("error", reject);
+    request.end();
+  });
 }
 
 const configPool = createPool({
@@ -288,23 +306,35 @@ try {
   await addTeacher(db, "other", "Other teacher", initialPass);
   await new Promise((resolve) => server.listen(0, "0.0.0.0", resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
-  assert.equal((await fetch(url)).status, 200);
+  const indexResponse = await fetch(url);
+  assert.equal(indexResponse.status, 200);
+  const indexHtml = await indexResponse.text();
+  assert.match(indexHtml, /loading-card/);
+  assert.match(indexHtml, /aria-busy="true"/);
+  const compressedApp = await rawGet(`${url}/app.js`, { "Accept-Encoding": "gzip" });
+  assert.equal(compressedApp.statusCode, 200);
+  assert.equal(compressedApp.headers["content-encoding"], "gzip");
+  assert.equal(compressedApp.headers["cache-control"], "public, max-age=0, must-revalidate");
+  assert.match(gunzipSync(compressedApp.body).toString(), /async function refresh/);
+  const cachedApp = await rawGet(`${url}/app.js`, {
+    "Accept-Encoding": "gzip",
+    "If-None-Match": compressedApp.headers.etag,
+  });
+  assert.equal(cachedApp.statusCode, 304);
+  assert.equal(cachedApp.body.length, 0);
   const oversizedUnicodeBody = JSON.stringify({
     action: "state",
     padding: "😀".repeat(4_000_000),
   });
   assert.ok(Buffer.byteLength(oversizedUnicodeBody) > 15 * 1024 * 1024);
   assert.ok(oversizedUnicodeBody.length < 14_500_000);
-  assert.equal(
-    (
-      await fetch(url + "/api", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: oversizedUnicodeBody,
-      })
-    ).status,
-    413,
-  );
+  const oversizedResponse = await fetch(url + "/api", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: oversizedUnicodeBody,
+  });
+  assert.equal(oversizedResponse.status, 413);
+  assert.equal(oversizedResponse.headers.get("cache-control"), "no-store");
   const guideResponse = await fetch(url + "/huong-dan-cai-dat");
   assert.equal(guideResponse.status, 200);
   assert.match(guideResponse.headers.get("content-type"), /text\/html/);
@@ -350,6 +380,10 @@ try {
   assert.match(originLogout.headers.get("set-cookie"), /Max-Age=0/);
   assert.equal((await fetch(url + "/styles.css")).status, 200);
   assert.equal((await fetch(url + "/sw.js")).status, 200);
+  const appSource = await (await fetch(url + "/app.js")).text();
+  const passwordFormSource = appSource.match(/function renderPasswordForm\(required = false\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(passwordFormSource);
+  assert.match(passwordFormSource, /if \(required\) \{[\s\S]*?button\(actions, "Đăng xuất"/);
 
   function client() {
     let cookie = "";
@@ -904,6 +938,10 @@ try {
   await a("download", { id }, 403);
   await t("reset", { id: target, pass: "12345", repeat: "12345" }, 400);
   await t("reset", { id: target, pass: "123456", repeat: "123456" });
+  await a("state", {}, 401);
+  assert.equal((await a("login", { login: "0912345670", pass: "123456" })).mustChangePassword, true);
+  await a("state", {}, 403);
+  await a("logout");
   await a("state", {}, 401);
   assert.equal((await a("login", { login: "0912345670", pass: "123456" })).mustChangePassword, true);
   await a("state", {}, 403);

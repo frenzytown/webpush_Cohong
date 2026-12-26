@@ -30,7 +30,14 @@
       <main id="main">
         <div id="error" class="alert" role="alert" aria-live="assertive"></div>
         <p id="notice" class="notice" role="status" aria-live="polite"></p>
-        <div id="panel"></div>
+        <div id="panel" aria-busy="true">
+          <section class="card loading-card" role="status" aria-label="Đang tải dữ liệu">
+            <span class="loading-skeleton loading-title" aria-hidden="true"></span>
+            <span class="loading-skeleton loading-line" aria-hidden="true"></span>
+            <span class="loading-skeleton loading-line loading-line-short" aria-hidden="true"></span>
+            <span class="loading-label">Đang kết nối và chuẩn bị nội dung…</span>
+          </section>
+        </div>
       </main>
       <footer class="site-footer">
         <span>Sổ Liên Lạc</span>
