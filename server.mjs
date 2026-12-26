@@ -688,7 +688,7 @@ export async function createApp(db, env = process.env) {
         const students = canViewStudents
           ? (
               await db.query(
-                `SELECT id,name,login,parent_name,hidden,${canViewContacts ? "phone,email" : "NULL::text AS phone,NULL::text AS email"} FROM users WHERE class_id=$1 ORDER BY name`,
+                `SELECT id,name,login,parent_name,hidden,account_type,${canViewContacts ? "phone,email" : "NULL::text AS phone,NULL::text AS email"} FROM users WHERE class_id=$1 ORDER BY name`,
                 [owner],
               )
             ).rows

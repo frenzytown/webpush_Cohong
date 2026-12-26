@@ -828,7 +828,29 @@ function renderTimetable(data) {
       scheduleDialog.showModal();
       scheduleForm.elements.namedItem("weekday").focus();
     }, true);
-    button(card, "Tải mẫu thời khóa biểu (.tsv)", () => {
+    const downloadCurrent = button(card, "Tải thời khóa biểu hiện tại (.tsv)", () => {
+      const currentSchedule = data.timetable.map((entry) => [
+        entry.weekday,
+        entry.period,
+        entry.subject,
+        entry.start_time ? String(entry.start_time).slice(0, 5) : "",
+        entry.end_time ? String(entry.end_time).slice(0, 5) : "",
+        entry.responsible_teacher || "",
+      ]);
+      const tsv = [
+        ["Thứ", "Tiết", "Môn học", "Giờ bắt đầu", "Giờ kết thúc", "Giáo viên phụ trách"],
+        ...currentSchedule,
+      ].map((row) => row.map((value) => String(value ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\r\n") + "\r\n";
+      const url = URL.createObjectURL(new Blob(["\uFEFF", tsv], { type: "text/tab-separated-values;charset=utf-8" }));
+      const link = el(document.body, "a", "");
+      link.href = url;
+      link.download = "thoi-khoa-bieu-hien-tai.tsv";
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, false, "subtle");
+    downloadCurrent.disabled = !data.timetable.length;
+    button(card, "Tải mẫu trống thời khóa biểu (.tsv)", () => {
       const template = "\uFEFFThứ\tTiết\tMôn học\tGiờ bắt đầu\tGiờ kết thúc\tGiáo viên phụ trách\n";
       const url = URL.createObjectURL(new Blob([template], { type: "text/tab-separated-values;charset=utf-8" }));
       const link = el(document.body, "a", "");
@@ -848,7 +870,7 @@ function renderTimetable(data) {
         await change("scheduleImport", { text: await file.text() });
       },
       {
-        description: "Mỗi dòng là một tiết: Thứ (1=Thứ Hai … 7=Chủ nhật), tiết số (1–12), tên môn đã đăng ký, giờ bắt đầu, giờ kết thúc và giáo viên phụ trách. Thời gian/giáo viên có thể để trống. Tệp nhập sẽ thêm hoặc cập nhật đúng ô thứ-tiết; các ô khác được giữ nguyên. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
+        description: "Mỗi dòng là một tiết: Thứ (1=Thứ Hai … 7=Chủ nhật), tiết số (1–12), tên môn đã đăng ký, giờ bắt đầu, giờ kết thúc và giáo viên phụ trách. Thời gian/giáo viên có thể để trống. Tải thời khóa biểu hiện tại để chỉnh sửa rồi nhập lại; tệp nhập chỉ thêm/cập nhật ô thứ-tiết, không xóa tiết khi bạn xóa dòng khỏi tệp. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
       },
     );
     importForm.classList.add("timetable-import-form");
@@ -1014,20 +1036,42 @@ function renderStudents(data) {
   heading.className = "card toolbar-card";
   const title = el(heading, "div", "");
   title.className = "section-heading";
-  const activeCount = data.students.filter((student) => !student.hidden).length;
-  el(title, "h2", `Danh sách học sinh · ${activeCount} đang hoạt động · ${data.students.length - activeCount} đã ẩn`);
-  const search = el(heading, "input", "");
+  const familyStudents = data.students.filter((student) => (student.account_type || "family") === "family");
+  const activeCount = familyStudents.filter((student) => !student.hidden).length;
+  el(title, "h2", `Danh sách học sinh · ${activeCount} đang hoạt động · ${familyStudents.length - activeCount} đã ẩn`);
+  const filters = el(heading, "div", "");
+  filters.className = "student-filters";
+  const search = el(filters, "input", "");
   search.type = "search";
   search.placeholder = "Tìm theo tên hoặc số điện thoại";
   search.setAttribute("aria-label", "Tìm học sinh");
-  const visibility = el(heading, "select", "");
+  const accountType = el(filters, "select", "");
+  accountType.setAttribute("aria-label", "Lọc loại tài khoản");
+  const allTypes = el(accountType, "option", "Tất cả loại tài khoản");
+  allTypes.value = "all";
+  const accountTypes = [...new Set(["family", ...data.students.map((student) => student.account_type).filter(Boolean)])];
+  const accountTypeLabels = {
+    family: "Học sinh/Phụ huynh",
+    committee: "Ban phụ huynh",
+    teacher: "Giáo viên",
+    admin: "Quản trị",
+  };
+  for (const type of accountTypes) {
+    const option = el(accountType, "option", accountTypeLabels[type] || type);
+    option.value = type;
+  }
+  accountType.value = "family";
+  const visibility = el(filters, "select", "");
   visibility.setAttribute("aria-label", "Lọc trạng thái học sinh");
-  for (const [value, label] of [["active", "Đang hoạt động"], ["hidden", "Đã ẩn"], ["all", "Tất cả"]]) {
+  for (const [value, label] of [["active", "Đang hoạt động"], ["hidden", "Đã ẩn"], ["all", "Tất cả trạng thái"]]) {
     const option = el(visibility, "option", label);
     option.value = value;
   }
+  visibility.value = "active";
   const list = el(panel, "div", "");
-  list.className = "student-list";
+  list.className = "student-table-scroll";
+  list.setAttribute("role", "region");
+  list.setAttribute("aria-label", "Danh sách tài khoản trong lớp");
   const selectedIds = new Set();
   const bulk = el(panel, "section", "");
   bulk.className = "card student-bulk-toolbar";
@@ -1058,7 +1102,7 @@ function renderStudents(data) {
     await change("studentsReset", { ids });
   });
   const updateBulkControls = (visibleStudents) => {
-    const selected = data.students.filter((student) => selectedIds.has(student.id));
+    const selected = data.students.filter((student) => (student.account_type || "family") === "family" && selectedIds.has(student.id));
     const activeSelected = selected.filter((student) => !student.hidden).length;
     const hiddenSelected = selected.length - activeSelected;
     selectedCount.textContent = selected.length
@@ -1072,11 +1116,16 @@ function renderStudents(data) {
     selectAll.checked = visibleStudents.length > 0 && checkedCount === visibleStudents.length;
     selectAll.indeterminate = checkedCount > 0 && checkedCount < visibleStudents.length;
   };
+  const getFilteredStudents = () => {
+    const query = search.value.trim().toLocaleLowerCase("vi");
+    return data.students.filter((student) =>
+      (accountType.value === "all" || (student.account_type || "family") === accountType.value) &&
+      (visibility.value === "all" || (visibility.value === "hidden") === Boolean(student.hidden)) &&
+      `${student.name} ${student.login} ${student.parent_name || ""}`.toLocaleLowerCase("vi").includes(query),
+    );
+  };
   selectAll.addEventListener("change", () => {
-    for (const student of data.students.filter((entry) =>
-      (visibility.value === "all" || (visibility.value === "hidden") === Boolean(entry.hidden)) &&
-      `${entry.name} ${entry.login} ${entry.parent_name || ""}`.toLocaleLowerCase("vi").includes(search.value.trim().toLocaleLowerCase("vi")),
-    )) {
+    for (const student of getFilteredStudents().filter((entry) => (entry.account_type || "family") === "family")) {
       if (selectAll.checked) selectedIds.add(student.id);
       else selectedIds.delete(student.id);
     }
@@ -1084,65 +1133,88 @@ function renderStudents(data) {
   });
   const draw = () => {
     list.replaceChildren();
-    const query = search.value.trim().toLocaleLowerCase("vi");
-    const visible = data.students.filter((student) =>
-      (visibility.value === "all" || (visibility.value === "hidden") === Boolean(student.hidden)) &&
-      `${student.name} ${student.login} ${student.parent_name || ""}`.toLocaleLowerCase("vi").includes(query),
-    );
-    updateBulkControls(visible);
+    const visible = getFilteredStudents();
+    const selectable = visible.filter((student) => (student.account_type || "family") === "family");
+    updateBulkControls(selectable);
     if (!visible.length) {
       const empty = el(list, "div", "");
       empty.className = "empty-state";
       el(empty, "span", "🔎");
-      el(empty, "p", query ? "Không tìm thấy học sinh phù hợp." : visibility.value === "hidden" ? "Không có học sinh nào đã ẩn." : "Lớp chưa có học sinh nào.");
+      el(empty, "p", search.value.trim()
+        ? "Không tìm thấy tài khoản phù hợp."
+        : visibility.value === "hidden"
+          ? "Không có tài khoản nào đã ẩn."
+          : accountType.value === "family"
+            ? "Lớp chưa có học sinh nào đang hoạt động."
+            : "Không có tài khoản phù hợp với bộ lọc.");
       return;
     }
+    const table = el(list, "table", "");
+    table.className = "student-table";
+    const head = el(table, "thead", "");
+    const headerRow = el(head, "tr", "");
+    for (const label of ["Chọn", "Học sinh", "Tài khoản", "Loại tài khoản", "Trạng thái", "Thao tác"]) {
+      const cell = el(headerRow, "th", label);
+      cell.scope = "col";
+    }
+    const body = el(table, "tbody", "");
     for (const student of visible) {
-      const card = el(list, "article", "");
-      card.className = `student-card${student.hidden ? " is-hidden" : ""}`;
-      const row = el(card, "div", "");
-      row.className = "student-head";
-      el(row, "span", student.name.trim().charAt(0).toUpperCase() || "H").className = "student-avatar";
-      const info = el(row, "div", "");
-      info.className = "student-info";
-      el(info, "strong", student.name);
-      el(info, "span", `Tài khoản gia đình · ${student.login}`);
-      if (student.parent_name) el(info, "span", `Phụ huynh · ${student.parent_name}`);
+      const row = el(body, "tr", "");
+      if (student.hidden) row.className = "is-hidden";
+      const selectCell = el(row, "td", "");
+      const type = student.account_type || "family";
+      if (type === "family") {
+        const checkbox = el(selectCell, "input", "");
+        checkbox.type = "checkbox";
+        checkbox.checked = selectedIds.has(student.id);
+        checkbox.setAttribute("aria-label", `Chọn học sinh ${student.name}`);
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) selectedIds.add(student.id);
+          else selectedIds.delete(student.id);
+          updateBulkControls(selectable);
+        });
+      }
+      const nameCell = el(row, "td", "");
+      nameCell.className = "student-name-cell";
+      el(nameCell, "strong", student.name);
+      if (student.parent_name) el(nameCell, "span", `Phụ huynh · ${student.parent_name}`);
       if (data.canViewContacts && (student.phone || student.email))
-        el(info, "span", [student.phone, student.email].filter(Boolean).join(" · "));
-      if (student.hidden) el(info, "span", "Đã ẩn khỏi danh sách đang hoạt động").className = "student-status";
-      const selectLabel = el(row, "label", "");
-      selectLabel.className = "student-select";
-      const checkbox = el(selectLabel, "input", "");
-      checkbox.type = "checkbox";
-      checkbox.checked = selectedIds.has(student.id);
-      checkbox.setAttribute("aria-label", `Chọn học sinh ${student.name}`);
-      checkbox.addEventListener("change", () => {
-        if (checkbox.checked) selectedIds.add(student.id);
-        else selectedIds.delete(student.id);
-        updateBulkControls(visible);
-      });
-      button(card, "Cấp lại mật khẩu", () => {
-        const resetForm = form(
-          `Cấp lại mật khẩu · ${student.name}`,
-          '<label>Mật khẩu mới<input name="pass" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>' +
-            '<label>Nhập lại mật khẩu mới<input name="repeat" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>',
-          "Lưu và kết thúc các phiên cũ",
-          (values) => change("reset", { ...values, id: student.id }),
-          { description: "Sau khi đăng nhập bằng mật khẩu được cấp, gia đình phải đổi mật khẩu ngay lần đầu." },
+        el(nameCell, "span", [student.phone, student.email].filter(Boolean).join(" · "));
+      el(row, "td", student.login);
+      const labels = {
+        family: "Học sinh/Phụ huynh",
+        committee: "Ban phụ huynh",
+        teacher: "Giáo viên",
+        admin: "Quản trị",
+      };
+      el(row, "td", labels[type] || type);
+      el(row, "td", student.hidden ? "Đã ẩn" : "Đang hoạt động").className = student.hidden ? "student-status" : "student-active-status";
+      const actions = el(row, "td", "");
+      actions.className = "student-row-actions";
+      if (type === "family") {
+        button(actions, "Cấp lại mật khẩu", () => {
+          const resetForm = form(
+            `Cấp lại mật khẩu · ${student.name}`,
+            '<label>Mật khẩu mới<input name="pass" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>' +
+              '<label>Nhập lại mật khẩu mới<input name="repeat" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>',
+            "Lưu và kết thúc các phiên cũ",
+            (values) => change("reset", { ...values, id: student.id }),
+            { description: "Sau khi đăng nhập bằng mật khẩu được cấp, gia đình phải đổi mật khẩu ngay lần đầu." },
+          );
+          resetForm.elements.pass.focus();
+        });
+        button(
+          actions,
+          student.hidden ? "Hiện lại" : "Ẩn học sinh",
+          () => change("studentVisibility", { id: student.id, hidden: !student.hidden }),
+          false,
+          "subtle",
         );
-        resetForm.elements.pass.focus();
-      });
-      button(
-        card,
-        student.hidden ? "Hiện lại trong danh sách" : "Ẩn học sinh",
-        () => change("studentVisibility", { id: student.id, hidden: !student.hidden }),
-        false,
-        "subtle",
-      );
+      }
     }
   };
   search.addEventListener("input", draw);
+  accountType.addEventListener("change", draw);
   visibility.addEventListener("change", draw);
   draw();
 }

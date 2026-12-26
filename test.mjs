@@ -471,6 +471,7 @@ try {
   await a("profile", { studentName: "   " }, 400);
   await t("profile", { studentName: "Không được phép" }, 403);
   const target = (await t("state")).students.find((student) => student.login === "0912345670").id;
+  assert.equal((await t("state")).students.find((student) => student.id === target).account_type, "family");
   assert.equal((await t("state")).students.find((student) => student.id === target).email, "family@example.com");
   assert.equal((await t("state")).students.find((student) => student.id === target).name, "Nguyễn Minh An");
   assert.equal((await b("state")).name, "0912345671");
@@ -1228,6 +1229,7 @@ try {
     body: "Thông báo từ ban phụ huynh",
   });
   assert.ok((await teacherAgain("state", { classId: secondClass })).posts.some((entry) => entry.body === "Thông báo từ ban phụ huynh"));
+  assert.ok((await teacherAgain("state", { classId: secondClass })).students.some((entry) => entry.account_type === "committee"));
   await committee("scheduleImport", {
     text: "Thứ\tTiết\tMôn học\n1\t12\tVăn học",
   }, 403);
