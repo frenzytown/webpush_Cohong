@@ -357,13 +357,17 @@ export async function initializeDatabase(db, options = {}) {
       must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
       failed_login_attempts INTEGER NOT NULL DEFAULT 0,
       account_locked BOOLEAN NOT NULL DEFAULT FALSE,
-      login_locked_until TIMESTAMPTZ
+      login_locked_until TIMESTAMPTZ,
+      login_status_known BOOLEAN,
+      last_login_at TIMESTAMPTZ
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_name TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS login_locked_until TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS login_status_known BOOLEAN;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
     ALTER TABLE users DROP COLUMN IF EXISTS group_name;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;

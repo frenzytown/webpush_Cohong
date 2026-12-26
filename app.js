@@ -27,6 +27,7 @@ let recentAccounts = [];
 let installPrompt = null;
 let busy = false;
 let busyOverlay = null;
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 function setBusy(value) {
   const shell = $(".app-shell");
@@ -151,6 +152,25 @@ function readDataUrl(file) {
     reader.onerror = () => reject(Error("Không đọc được tệp đã chọn."));
     reader.readAsDataURL(file);
   });
+}
+
+async function validateAttachmentFile(file, allowedExtensions = ["pdf", "doc", "docx", "xls", "xlsx", "png", "jpg", "jpeg"]) {
+  if (!file || !file.size) throw Error("Hãy chọn tệp cần tải lên.");
+  if (file.size > MAX_UPLOAD_BYTES) throw Error("Tệp tối đa 5 MiB.");
+  const extension = file.name.split(".").pop().toLowerCase();
+  if (!allowedExtensions.includes(extension)) throw Error("Định dạng tệp này không được hỗ trợ.");
+  const signature = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  const startsWith = (...bytes) => bytes.every((byte, index) => signature[index] === byte);
+  const validSignature = extension === "pdf"
+    ? new TextDecoder().decode(signature.slice(0, 5)) === "%PDF-"
+    : extension === "png"
+      ? startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+      : ["jpg", "jpeg"].includes(extension)
+        ? startsWith(0xff, 0xd8, 0xff)
+        : ["docx", "xlsx"].includes(extension)
+          ? startsWith(0x50, 0x4b, 0x03, 0x04)
+          : startsWith(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
+  if (!validSignature) throw Error("Nội dung tệp không khớp với định dạng đã chọn.");
 }
 
 function setNotice(text) {
@@ -312,7 +332,7 @@ function renderWelcome(data) {
   for (const [value, label] of [
     [
       data.teacher
-        ? data.students.filter((student) => !student.hidden).length
+        ? data.activeStudentCount
         : data.posts.length,
       data.teacher ? "Học sinh" : "Tin đã nhận",
     ],
@@ -850,51 +870,17 @@ function renderTimetable(data) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }, false, "subtle");
     downloadCurrent.disabled = !data.timetable.length;
-    button(card, "Tải mẫu minh họa lớp 7A4 (.tsv)", () => {
-      const sampleSchedule = [
-        [1, ["HĐTN", "Ngữ Văn", "Công nghệ", "KHTN", "GDĐP"]],
-        [2, ["KHTN", "Toán", "Toán", "LSDL(Địa lí)", "GDTC"]],
-        [3, ["Toán", "Ngữ Văn", "Ngữ Văn", "NT(Mỹ thuật)", "Ngoại ngữ (Anh)"]],
-        [4, ["Toán", "NT(Âm nhạc)", "Ngoại ngữ (Anh)", "LSDL(Lịch sử)", "GDTC"]],
-        [5, ["KHTN", "LSDL(Lịch sử)", "Ngoại ngữ (Anh)", "Tin học", "Ngữ Văn"]],
-        [6, ["GDCD", "KHTN", "HĐTN"]],
-      ].flatMap(([weekday, subjects]) =>
-        subjects.map((subject, index) => [weekday, index + 1, subject, "", "", ""]),
-      );
-      const rows = [
-        ["Thứ", "Tiết", "Môn học", "Giờ bắt đầu", "Giờ kết thúc", "Giáo viên phụ trách"],
-        ...sampleSchedule,
-      ];
-      const tsv = rows.map((row) => row.join("\t")).join("\r\n") + "\r\n";
-      const url = URL.createObjectURL(new Blob(["\uFEFF", tsv], { type: "text/tab-separated-values;charset=utf-8" }));
-      const link = el(document.body, "a", "");
-      link.href = url;
-      link.download = "mau-thoi-khoa-bieu-7a4.tsv";
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }, false, "subtle");
-    button(card, "Tải mẫu trống thời khóa biểu (.tsv)", () => {
-      const template = "\uFEFFThứ\tTiết\tMôn học\tGiờ bắt đầu\tGiờ kết thúc\tGiáo viên phụ trách\n";
-      const url = URL.createObjectURL(new Blob([template], { type: "text/tab-separated-values;charset=utf-8" }));
-      const link = el(document.body, "a", "");
-      link.href = url;
-      link.download = "mau-thoi-khoa-bieu.tsv";
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }, false, "subtle");
     const importForm = form(
-      "Nhập thời khóa biểu từ mẫu",
+      "Nhập thời khóa biểu đã chỉnh sửa",
       '<label>Chọn tệp TSV<input name="file" type="file" accept=".tsv,text/tab-separated-values,.txt" required></label>',
       "Nhập thời khóa biểu",
       async ({ file }) => {
         if (!(file instanceof File) || !file.size) throw Error("Hãy chọn tệp TSV đã điền.");
-        if (file.size > 1048576) throw Error("Tệp mẫu tối đa 1 MB.");
+        if (file.size > 1048576) throw Error("Tệp thời khóa biểu tối đa 1 MB.");
         await change("scheduleImport", { text: await file.text() });
       },
       {
-        description: "Mỗi dòng là một tiết: Thứ (1=Thứ Hai … 7=Chủ nhật), tiết số (1–12), tên môn đã đăng ký, giờ bắt đầu, giờ kết thúc và giáo viên phụ trách. Thời gian/giáo viên có thể để trống. Mẫu minh họa 7A4 lấy theo ảnh; hãy sửa tên môn cho khớp môn đã đăng ký ở lớp trước khi nhập. Tải thời khóa biểu hiện tại để chỉnh sửa rồi nhập lại; tệp nhập chỉ thêm/cập nhật ô thứ-tiết, không xóa tiết khi bạn xóa dòng khỏi tệp. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
+        description: "Tải thời khóa biểu hiện tại, chỉnh sửa tệp TSV rồi nhập lại. Mỗi dòng là một tiết gồm thứ, tiết số, môn học đã đăng ký, giờ bắt đầu/kết thúc và giáo viên phụ trách; thời gian và giáo viên có thể để trống. Tệp nhập chỉ thêm hoặc cập nhật ô thứ-tiết; xóa dòng khỏi tệp không xóa tiết khỏi lịch. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
       },
     );
     importForm.classList.add("timetable-import-form");

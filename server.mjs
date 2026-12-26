@@ -24,6 +24,7 @@ const digest = (value) => createHash("sha256").update(value).digest("hex");
 const temporaryPassword = () => randomBytes(24).toString("base64url");
 const BULK_RESET_PASSWORD = "123456aA@";
 const MAX_API_BODY_BYTES = 15 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 60000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS_PER_WINDOW = 12;
@@ -49,6 +50,31 @@ function check(ok, message = "Dữ liệu không hợp lệ", status = 400) {
 
 function valid(value, maxLength = 100) {
   return typeof value === "string" && value.trim() && value.length <= maxLength;
+}
+
+function validUpload(data, filename) {
+  if (!Buffer.isBuffer(data) || !data.length || data.length > MAX_UPLOAD_BYTES || !valid(filename, 200))
+    return false;
+  const extension = filename.split(".").pop().toLowerCase();
+  const startsWith = (...bytes) =>
+    data.length >= bytes.length && bytes.every((byte, index) => data[index] === byte);
+  if (extension === "pdf") return data.subarray(0, 5).toString() === "%PDF-";
+  if (extension === "png") return startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+  if (extension === "jpg" || extension === "jpeg") return startsWith(0xff, 0xd8, 0xff);
+  if (extension === "docx" || extension === "xlsx") return startsWith(0x50, 0x4b, 0x03, 0x04);
+  if (extension === "doc" || extension === "xls")
+    return startsWith(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
+  return false;
+}
+
+function imageDataUrl(value) {
+  const match = typeof value === "string" && /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return null;
+  const data = Buffer.from(match[2], "base64");
+  const validSignature = match[1] === "png"
+    ? validUpload(data, "image.png")
+    : validUpload(data, "image.jpg");
+  return validSignature ? data : null;
 }
 
 function validDate(value) {
@@ -137,7 +163,7 @@ export async function addTeacher(db, login, name, pass = temporaryPassword()) {
   check(!existing.rowCount, "Tên đăng nhập đã tồn tại");
   const id = randomUUID();
   const { rows } = await db.query(
-    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,'teacher',$4,$5,TRUE) RETURNING id",
+    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,'teacher',$4,$5,TRUE,TRUE) RETURNING id",
     [id, login, name, ...password(pass)],
   );
   await db.query(
@@ -153,7 +179,7 @@ export async function addAdmin(db, login, name, pass = temporaryPassword()) {
   check(!existing.rowCount, "Tên đăng nhập đã tồn tại");
   const id = randomUUID();
   const { rows } = await db.query(
-    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,'admin',$4,$5,TRUE) RETURNING id",
+    "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,'admin',$4,$5,TRUE,TRUE) RETURNING id",
     [id, login, name, ...password(pass)],
   );
   return pass;
@@ -331,6 +357,10 @@ export async function createApp(db, env = process.env) {
           401,
         );
         attempts.delete(loginAddress(ip, body.login));
+        await db.query(
+          "UPDATE users SET login_status_known=TRUE,last_login_at=$1 WHERE id=$2",
+          [new Date(now), user.id],
+        );
         const sessionToken = token();
         await db.query("DELETE FROM sessions WHERE expires<=$1 OR token=$2", [
           now,
@@ -511,7 +541,7 @@ export async function createApp(db, env = process.env) {
         check(!(await db.query("SELECT id FROM users WHERE login=$1", [body.login])).rowCount, "Tên đăng nhập đã tồn tại", 409);
         const initialPassword = temporaryPassword();
         await db.query(
-          "INSERT INTO users(id,login,name,class_id,account_type,phone,email,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'committee',$5,$6,$7,$8,TRUE)",
+          "INSERT INTO users(id,login,name,class_id,account_type,phone,email,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,$4,'committee',$5,$6,$7,$8,TRUE,TRUE)",
           [randomUUID(), body.login, body.name, classId, body.phone || null, body.email || null, ...password(initialPassword)],
         );
         return send({ initialPassword });
@@ -633,13 +663,16 @@ export async function createApp(db, env = process.env) {
           "OCR bị tắt. Chỉ quản trị viên hệ thống mới nên bật OPENAI_ALLOW_IMAGE_UPLOAD sau khi đánh giá quyền chia sẻ ảnh.",
           503,
         );
-        check(/^data:image\/(png|jpeg);base64,/.test(body.file));
+        check(imageDataUrl(body.file), "Ảnh không đúng định dạng hoặc vượt quá 5 MiB");
         const text = await recognize(body.file);
         check(text, "Không đọc được ảnh. Kiểm tra cấu hình AI.");
         return send({ text });
       } else if (action === "import") {
         permit(canManageStudents && !archived);
-        check(!body.file || body.file.length < 1400000);
+        if (body.file) {
+          const workbook = Buffer.from(body.file, "base64");
+          check(validUpload(workbook, body.filename), "Tệp Excel không đúng định dạng hoặc vượt quá 5 MiB");
+        }
         const list = await rows(body);
         if (/^(stt|họ tên|họ và tên|tên(?: học sinh)?)/i.test(list[0]?.[0])) list.shift();
         check(list.length && list.length <= 60, "Nhập từ 1 đến 60 học sinh");
@@ -667,7 +700,7 @@ export async function createApp(db, env = process.env) {
           for (const { name, login } of students) {
             const pass = temporaryPassword();
             await client.query(
-              "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE)",
+              "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE,TRUE)",
               [randomUUID(), login, name, owner, ...password(pass)],
             );
             accounts.push([name, login, pass].join(" · "));
@@ -693,6 +726,9 @@ export async function createApp(db, env = process.env) {
               )
             ).rows
           : [];
+        const activeStudentCount = students.filter(
+          (student) => (student.account_type || "family") === "family" && !student.hidden,
+        ).length;
         const postSelect =
           "SELECT posts.id,posts.target,posts.kind,posts.day,posts.due_day,posts.body,posts.score,posts.pinned,posts.hidden,posts.filename,posts.subject_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
         let postQuery;
@@ -788,10 +824,15 @@ export async function createApp(db, env = process.env) {
         let accountDirectory = adminUsers;
         if (role === "teacher") {
           const { rows } = await db.query(
-            "SELECT users.id,users.login,users.name,users.account_type,classes.name AS class_name FROM users JOIN classes ON classes.id=users.class_id WHERE users.class_id=$1 AND users.account_type='family' ORDER BY users.name,users.login",
+            "SELECT users.id,users.login,users.name,users.account_type,users.login_status_known,users.last_login_at,classes.name AS class_name FROM users JOIN classes ON classes.id=users.class_id WHERE users.class_id=$1 AND users.account_type='family' ORDER BY users.name,users.login",
             [owner],
           );
-          accountDirectory = rows;
+          accountDirectory = rows.map((account) => ({
+            ...account,
+            has_logged_in: account.login_status_known == null
+              ? null
+              : Boolean(account.last_login_at),
+          }));
         } else if (role === "committee") {
           const { rows } = await db.query(
             "SELECT users.id,users.login,users.name,users.account_type,classes.name AS class_name FROM users JOIN classes ON classes.id=$1 WHERE users.login IS NOT NULL AND users.account_type<>'family' AND (users.class_id=$1 OR users.id=classes.teacher) ORDER BY users.account_type,users.name,users.login",
@@ -832,6 +873,7 @@ export async function createApp(db, env = process.env) {
           email: user.email,
           room,
           students,
+          activeStudentCount,
           posts,
         });
       } else if (action === "password" || action === "reset") {
@@ -865,7 +907,7 @@ export async function createApp(db, env = process.env) {
         );
         const initialPassword = temporaryPassword();
         await db.query(
-          "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE)",
+          "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password,login_status_known) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE,TRUE)",
           [randomUUID(), login, name, owner, ...password(initialPassword)],
         );
         return send({ initialPassword });
@@ -1012,8 +1054,8 @@ export async function createApp(db, env = process.env) {
       } else if (action === "scheduleImport") {
         permit(canManageTimetable && !archived);
         check(
-          typeof body.text === "string" && Buffer.byteLength(body.text, "utf8") <= 1048576,
-          "Chọn tệp TSV hợp lệ, dung lượng tối đa 1 MB",
+          typeof body.text === "string" && Buffer.byteLength(body.text, "utf8") <= MAX_UPLOAD_BYTES,
+          "Chọn tệp TSV hợp lệ, dung lượng tối đa 5 MiB",
         );
         let scheduleRows = (await rows({ text: body.text }))
           .map((row) => row.map((value) => String(value ?? "").replace(/^\uFEFF/, "").trim()))
@@ -1151,12 +1193,7 @@ export async function createApp(db, env = process.env) {
         }
         const data = body.file ? Buffer.from(body.file, "base64") : null;
         if (data)
-          check(
-            data.length <= 10485760 &&
-              valid(body.filename, 200) &&
-              /\.(pdf|docx?|xlsx?|png|jpe?g)$/i.test(body.filename),
-            "Kiểm tra định dạng và dung lượng tệp",
-          );
+          check(validUpload(data, body.filename), "Tệp không đúng định dạng hoặc vượt quá 5 MiB");
         await db.query(
           "INSERT INTO posts(id,class_id,target,kind,day,due_day,body,score,subject_id,filename,data,author,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
           [

@@ -278,6 +278,11 @@ assert.deepEqual(
   (await migrationDb.query("SELECT post,uid FROM reads")).rows[0],
   { post: migratedPost.id, uid: migratedPost.target },
 );
+assert.equal(
+  (await migrationDb.query("SELECT login_status_known FROM users WHERE login='parent'"))
+    .rows[0].login_status_known,
+  null,
+);
 assert.equal((await migrationDb.query("SELECT keys FROM vapid WHERE id=1")).rows[0].keys, "{}");
 await assert.rejects(
   migrateSqliteToPostgres(legacy, migrationDb, {
@@ -382,6 +387,13 @@ try {
   assert.equal((await fetch(url + "/styles.css")).status, 200);
   assert.equal((await fetch(url + "/sw.js")).status, 200);
   const appSource = await (await fetch(url + "/app.js")).text();
+  const stylesSource = await (await fetch(url + "/styles.css")).text();
+  assert.match(appSource, /timetable-mobile/);
+  assert.match(appSource, /validateAttachmentFile/);
+  assert.match(appSource, /MAX_UPLOAD_BYTES/);
+  assert.match(appSource, /Lọc trạng thái đăng nhập/);
+  assert.match(stylesSource, /\.timetable-mobile/);
+  assert.match(stylesSource, /@media \(max-width: 760px\)/);
   const passwordFormSource = appSource.match(/function renderPasswordForm\(required = false\) \{([\s\S]*?)\n\}/)?.[1];
   assert.ok(passwordFormSource);
   assert.match(passwordFormSource, /if \(required\) \{[\s\S]*?button\(actions, "Đăng xuất"/);
@@ -452,8 +464,14 @@ try {
   );
   assert.ok(teacherDirectoryState.accountDirectory.every(({ account_type }) => account_type === "family"));
   assert.ok(teacherDirectoryState.accountDirectory.every((entry) => !("phone" in entry) && !("email" in entry)));
+  assert.ok(teacherDirectoryState.accountDirectory.every((entry) =>
+    entry.login_status_known === true && entry.has_logged_in === false,
+  ));
   await firstLogin(a, "0912345670", familyInitialPasswords.get("0912345670"));
   await firstLogin(b, "0912345671", familyInitialPasswords.get("0912345671"));
+  assert.ok((await t("state")).accountDirectory
+    .filter((entry) => ["0912345670", "0912345671"].includes(entry.login))
+    .every((entry) => entry.login_status_known === true && entry.has_logged_in === true));
   let familyProfileState = await a("state");
   assert.equal(familyProfileState.phone, null);
   await a("profile", {
@@ -484,6 +502,7 @@ try {
   await t("parentName", { name: "Không được phép" }, 403);
   await a("studentVisibility", { id: target, hidden: true }, 403);
   await other("student", { login: "0912345681", name: "Lớp khác", pass });
+  assert.ok(!(await t("state")).accountDirectory.some((entry) => entry.login === "0912345681"));
   const foreign = (await other("state")).students[0].id;
   await other("student", { login: "0908765432", name: "Học sinh thêm thủ công" });
   assert.equal(
@@ -734,6 +753,41 @@ try {
     target: null,
     body: "Thông báo lớp 4B",
   });
+  const exactLimitPdf = Buffer.concat([
+    Buffer.from("%PDF-"),
+    Buffer.alloc(5 * 1024 * 1024 - 4),
+  ]);
+  await t("publish", {
+    classId: secondClass,
+    kind: "Thông báo",
+    day: testDay,
+    target: null,
+    body: "Tệp PDF đúng giới hạn",
+    filename: "baitap.pdf",
+    file: exactLimitPdf.toString("base64"),
+  });
+  await t("publish", {
+    classId: secondClass,
+    kind: "Thông báo",
+    day: testDay,
+    target: null,
+    body: "Nội dung giả PDF",
+    filename: "baitap.pdf",
+    file: Buffer.from("not a PDF").toString("base64"),
+  }, 400);
+  const oversizedPdf = Buffer.concat([
+    Buffer.from("%PDF-"),
+    Buffer.alloc(5 * 1024 * 1024 - 3),
+  ]);
+  await t("publish", {
+    classId: secondClass,
+    kind: "Thông báo",
+    day: testDay,
+    target: null,
+    body: "Tệp quá dung lượng",
+    filename: "qua-lon.pdf",
+    file: oversizedPdf.toString("base64"),
+  }, 400);
   await t("publish", {
     classId: secondClass,
     kind: "Nhắc học tập",
@@ -1237,10 +1291,26 @@ try {
     role: "committee",
     permissions: [...DEFAULT_ROLE_PERMISSIONS.committee, "timetable.manage"],
   });
+  await addAdmin(db, "class-admin-test", "Quản trị trong lớp kiểm thử", initialPass);
+  await db.query("UPDATE users SET class_id=$1 WHERE login=$2", [
+    secondClass,
+    "class-admin-test",
+  ]);
   const committeeImport = await committee("scheduleImport", {
     text: "Thứ\tTiết\tMôn học\tGiờ bắt đầu\tGiờ kết thúc\tGiáo viên phụ trách\n1\t12\tVăn học\t08:00\t08:45\tCô Hồng",
   });
   assert.deepEqual(committeeImport, { inserted: 1, updated: 0 });
+  const secondClassTeacherState = await teacherAgain("state", { classId: secondClass });
+  assert.ok(secondClassTeacherState.students.some((entry) => entry.account_type === "committee"));
+  assert.ok(secondClassTeacherState.students.some((entry) => entry.account_type === "admin"));
+  const activeFamilyStudents = secondClassTeacherState.students.filter(
+    (entry) => (entry.account_type || "family") === "family" && !entry.hidden,
+  );
+  assert.equal(secondClassTeacherState.activeStudentCount, activeFamilyStudents.length);
+  assert.ok(secondClassTeacherState.activeStudentCount < secondClassTeacherState.students.filter((entry) => !entry.hidden).length);
+  await db.query("UPDATE users SET hidden=TRUE WHERE id=$1", [secondStudent]);
+  const hiddenStudentState = await teacherAgain("state", { classId: secondClass });
+  assert.equal(hiddenStudentState.activeStudentCount, activeFamilyStudents.length - 1);
   await committee("student", { login: "not-allowed", name: "Không được tạo" }, 403);
   console.log("OK");
 } finally {
