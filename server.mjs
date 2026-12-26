@@ -51,6 +51,12 @@ function valid(value, maxLength = 100) {
   return typeof value === "string" && value.trim() && value.length <= maxLength;
 }
 
+function validDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 function normalizePhone(value) {
   if (
     (typeof value !== "string" && typeof value !== "number") ||
@@ -688,7 +694,7 @@ export async function createApp(db, env = process.env) {
             ).rows
           : [];
         const postSelect =
-          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.body,posts.score,posts.pinned,posts.hidden,posts.filename,posts.subject_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
+          "SELECT posts.id,posts.target,posts.kind,posts.day,posts.due_day,posts.body,posts.score,posts.pinned,posts.hidden,posts.filename,posts.subject_id,subjects.name AS subject_name,author.name AS author_name FROM posts LEFT JOIN subjects ON subjects.id=posts.subject_id LEFT JOIN users author ON author.id=posts.author WHERE ";
         let postQuery;
         let postParams;
         if (canManageClass) {
@@ -702,9 +708,18 @@ export async function createApp(db, env = process.env) {
             "posts.class_id=$1 AND posts.hidden=FALSE AND (posts.target IS NULL OR posts.target=$2) AND posts.day >= $3 AND posts.day <= $4 ORDER BY posts.pinned DESC,posts.day DESC,posts.created_at DESC,posts.id DESC";
           postParams = [owner, user.id, firstRecentDay, lastRecentDay];
         }
-        const { rows: posts } = hasPermission("posts.view")
+        const { rows: postRows } = hasPermission("posts.view")
           ? await db.query(postQuery, postParams)
           : { rows: [] };
+        const posts = postRows.map((post) => ({
+          ...post,
+          due_day:
+            post.due_day == null
+              ? null
+              : post.due_day instanceof Date
+                ? post.due_day.toISOString().slice(0, 10)
+                : String(post.due_day).slice(0, 10),
+        }));
         for (const post of posts) {
           post.read =
             canManageClass || !teacher
@@ -994,6 +1009,97 @@ export async function createApp(db, env = process.env) {
             check(false, "Tiết này đã có môn học trong thời khóa biểu", 409);
           throw error;
         }
+      } else if (action === "scheduleImport") {
+        permit(canManageTimetable && !archived);
+        check(
+          typeof body.text === "string" && Buffer.byteLength(body.text, "utf8") <= 1048576,
+          "Chọn tệp TSV hợp lệ, dung lượng tối đa 1 MB",
+        );
+        let scheduleRows = (await rows({ text: body.text }))
+          .map((row) => row.map((value) => String(value ?? "").replace(/^\uFEFF/, "").trim()))
+          .filter((row) => row.some(Boolean));
+        if (/^(thứ|weekday|ngày)$/i.test(scheduleRows[0]?.[0] || ""))
+          scheduleRows = scheduleRows.slice(1);
+        check(scheduleRows.length > 0 && scheduleRows.length <= 84, "Nhập từ 1 đến 84 tiết");
+        const client = await db.connect();
+        let inserted = 0;
+        let updated = 0;
+        try {
+          await client.query("BEGIN");
+          const { rows: subjects } = await client.query(
+            "SELECT id,name FROM subjects WHERE class_id=$1",
+            [owner],
+          );
+          const subjectsByName = new Map(
+            subjects.map((subject) => [subject.name.trim().toLocaleLowerCase("vi"), subject]),
+          );
+          const slots = new Set();
+          const entries = scheduleRows.map((row, index) => {
+            const rowNumber = index + 2;
+            check(row.length <= 6, `Dòng ${rowNumber}: mẫu chỉ có 6 cột`);
+            const [weekdayValue, periodValue, rawSubject, rawStart, rawEnd, rawTeacher] = row;
+            check(/^\d+$/.test(weekdayValue || "") && /^\d+$/.test(periodValue || ""), `Dòng ${rowNumber}: thứ và tiết phải là số`);
+            const weekday = Number(weekdayValue);
+            const period = Number(periodValue);
+            check(weekday >= 1 && weekday <= 7 && period >= 1 && period <= 12, `Dòng ${rowNumber}: thứ từ 1–7, tiết từ 1–12`);
+            check(valid(rawSubject, 80), `Dòng ${rowNumber}: cần nhập tên môn`);
+            const subject = subjectsByName.get(rawSubject.toLocaleLowerCase("vi"));
+            check(subject, `Dòng ${rowNumber}: môn “${rawSubject}” chưa đăng ký cho lớp`, 400);
+            const startTime = rawStart || null;
+            const endTime = rawEnd || null;
+            const responsibleTeacher = rawTeacher || null;
+            check(
+              (startTime === null || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startTime)) &&
+                (endTime === null || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(endTime)) &&
+                (!startTime || !endTime || startTime < endTime) &&
+                (responsibleTeacher === null || valid(responsibleTeacher, 100)),
+              `Dòng ${rowNumber}: kiểm tra giờ (HH:MM) và tên giáo viên phụ trách`,
+            );
+            const slot = `${weekday}:${period}`;
+            check(!slots.has(slot), `Dòng ${rowNumber}: trùng thứ và tiết với một dòng khác`);
+            slots.add(slot);
+            return { weekday, period, subject, startTime, endTime, responsibleTeacher };
+          });
+          const { rows: currentEntries } = await client.query(
+            "SELECT id,weekday,period FROM class_timetable WHERE class_id=$1",
+            [owner],
+          );
+          const existingBySlot = new Map(
+            currentEntries.map((entry) => [`${entry.weekday}:${entry.period}`, entry.id]),
+          );
+          for (const entry of entries) {
+            const id = existingBySlot.get(`${entry.weekday}:${entry.period}`);
+            const values = [
+              entry.weekday,
+              entry.period,
+              entry.subject.id,
+              entry.subject.name,
+              entry.startTime,
+              entry.endTime,
+              entry.responsibleTeacher,
+            ];
+            if (id) {
+              await client.query(
+                "UPDATE class_timetable SET weekday=$1,period=$2,subject_id=$3,subject=$4,start_time=$5,end_time=$6,responsible_teacher=$7 WHERE id=$8 AND class_id=$9",
+                [...values, id, owner],
+              );
+              updated++;
+            } else {
+              await client.query(
+                "INSERT INTO class_timetable(id,class_id,weekday,period,subject_id,subject,start_time,end_time,responsible_teacher) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                [randomUUID(), owner, ...values],
+              );
+              inserted++;
+            }
+          }
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
+        return send({ inserted, updated });
       } else if (action === "scheduleDelete") {
         permit(canManageTimetable && !archived);
         check(isUuid(body.id));
@@ -1008,6 +1114,13 @@ export async function createApp(db, env = process.env) {
           ["Thông báo", "Nhắc học tập", "Điểm"].includes(body.kind) &&
             /^\d{4}-\d\d-\d\d$/.test(body.day),
         );
+        check(
+          body.kind === "Nhắc học tập"
+            ? body.dueDay == null || body.dueDay === "" || validDate(body.dueDay)
+            : body.dueDay == null,
+          "Hạn hoàn thành chỉ dành cho nhắc học tập và phải là ngày hợp lệ",
+        );
+        const dueDay = body.kind === "Nhắc học tập" && body.dueDay ? body.dueDay : null;
         const content = body.body ?? "";
         const score = body.kind === "Điểm" ? parseScore(body.score) : null;
         check(
@@ -1045,13 +1158,14 @@ export async function createApp(db, env = process.env) {
             "Kiểm tra định dạng và dung lượng tệp",
           );
         await db.query(
-          "INSERT INTO posts(id,class_id,target,kind,day,body,score,subject_id,filename,data,author,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+          "INSERT INTO posts(id,class_id,target,kind,day,due_day,body,score,subject_id,filename,data,author,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
           [
             randomUUID(),
             owner,
             body.target,
             body.kind,
             body.day,
+            dueDay,
             content,
             score,
             body.kind === "Điểm" ? body.subjectId : null,
@@ -1128,7 +1242,20 @@ export async function createApp(db, env = process.env) {
               ]);
             } else {
               check(valid(body.body, 5000));
-              await db.query("UPDATE posts SET body=$1 WHERE id=$2", [body.body, body.id]);
+              if (post.kind === "Nhắc học tập") {
+                check(
+                  body.dueDay == null || body.dueDay === "" || validDate(body.dueDay),
+                  "Hạn hoàn thành phải là ngày hợp lệ",
+                );
+                await db.query("UPDATE posts SET body=$1,due_day=$2 WHERE id=$3", [
+                  body.body,
+                  body.dueDay || null,
+                  body.id,
+                ]);
+              } else {
+                check(body.dueDay == null, "Chỉ nhắc học tập mới có hạn hoàn thành");
+                await db.query("UPDATE posts SET body=$1 WHERE id=$2", [body.body, body.id]);
+              }
             }
             await db.query("DELETE FROM reads WHERE post=$1", [body.id]);
           } else check(false);

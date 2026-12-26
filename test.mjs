@@ -232,6 +232,7 @@ const dayOffset = (offset) => {
   return date.toISOString().slice(0, 10);
 };
 const testDay = dayOffset(0);
+const reminderDueDay = dayOffset(2);
 const migrationMemory = makeMemoryDb();
 const { Pool: MigrationPool } = migrationMemory.adapters.createPg();
 const migrationDb = new MigrationPool();
@@ -636,6 +637,46 @@ try {
     startTime: "07:00",
     endTime: "07:45",
   }, 403);
+  await other("scheduleImport", {
+    classId: secondClass,
+    text: "Thứ\tTiết\tMôn học\n2\t2\tVăn học",
+  }, 403);
+  const scheduleImport = await t("scheduleImport", {
+    classId: secondClass,
+    text: [
+      "Thứ\tTiết\tMôn học\tGiờ bắt đầu\tGiờ kết thúc\tGiáo viên phụ trách",
+      "1\t1\tLịch sử\t07:00\t07:45\tThầy An",
+      "3\t2\tVăn học\t\t\t",
+    ].join("\n"),
+  });
+  assert.deepEqual(scheduleImport, { inserted: 1, updated: 1 });
+  const importedTimetable = (await t("state", { classId: secondClass })).timetable;
+  assert.equal(importedTimetable.length, 2);
+  assert.equal(importedTimetable.find((entry) => entry.weekday === 1).subject, "Lịch sử");
+  assert.equal(importedTimetable.find((entry) => entry.weekday === 1).responsible_teacher, "Thầy An");
+  assert.equal(importedTimetable.find((entry) => entry.weekday === 3).subject, "Văn học");
+  await t("scheduleImport", {
+    classId: secondClass,
+    text: "Thứ\tTiết\tMôn học\n2\t2\tLịch sử\n2\t2\tVăn học",
+  }, 400);
+  await t("scheduleImport", {
+    classId: secondClass,
+    text: "Thứ\tTiết\tMôn học\n4\t4\tLịch sử\n8\t1\tVăn học",
+  }, 400);
+  await t("scheduleImport", {
+    classId: secondClass,
+    text: "Thứ\tTiết\tMôn học\n5\t4\tMôn chưa đăng ký",
+  }, 400);
+  assert.equal((await t("state", { classId: secondClass })).timetable.length, 2);
+  const importedSlot = importedTimetable.find((entry) => entry.weekday === 3);
+  await t("scheduleDelete", { classId: secondClass, id: importedSlot.id });
+  await t("scheduleSave", {
+    classId: secondClass,
+    id: schedule.id,
+    weekday: 1,
+    period: 1,
+    subjectId: secondSubjectId,
+  });
   await a("scheduleSave", {
     weekday: 1,
     period: 2,
@@ -696,9 +737,43 @@ try {
     classId: secondClass,
     kind: "Nhắc học tập",
     day: testDay,
+    dueDay: reminderDueDay,
     target: null,
     body: "Nhớ chuẩn bị bài",
   });
+  await t("publish", {
+    classId: secondClass,
+    kind: "Nhắc học tập",
+    day: testDay,
+    dueDay: "2026-02-30",
+    target: null,
+    body: "Ngày hạn không hợp lệ",
+  }, 400);
+  await t("publish", {
+    classId: secondClass,
+    kind: "Thông báo",
+    day: testDay,
+    dueDay: reminderDueDay,
+    target: null,
+    body: "Chỉ nhắc học tập mới có hạn",
+  }, 400);
+  const learningReminder = (await t("state", { classId: secondClass })).posts.find(
+    (entry) => entry.body === "Nhớ chuẩn bị bài",
+  );
+  assert.equal(learningReminder.due_day, reminderDueDay);
+  const revisedReminderDueDay = dayOffset(3);
+  await t("edit", {
+    classId: secondClass,
+    id: learningReminder.id,
+    body: "Nhớ chuẩn bị bài",
+    dueDay: revisedReminderDueDay,
+  });
+  assert.equal(
+    (await t("state", { classId: secondClass })).posts.find(
+      (entry) => entry.id === learningReminder.id,
+    ).due_day,
+    revisedReminderDueDay,
+  );
   await t("publish", {
     classId: secondClass,
     kind: "Điểm",
@@ -1153,6 +1228,17 @@ try {
     body: "Thông báo từ ban phụ huynh",
   });
   assert.ok((await teacherAgain("state", { classId: secondClass })).posts.some((entry) => entry.body === "Thông báo từ ban phụ huynh"));
+  await committee("scheduleImport", {
+    text: "Thứ\tTiết\tMôn học\n1\t12\tVăn học",
+  }, 403);
+  await admin("saveRolePermissions", {
+    role: "committee",
+    permissions: [...DEFAULT_ROLE_PERMISSIONS.committee, "timetable.manage"],
+  });
+  const committeeImport = await committee("scheduleImport", {
+    text: "Thứ\tTiết\tMôn học\tGiờ bắt đầu\tGiờ kết thúc\tGiáo viên phụ trách\n1\t12\tVăn học\t08:00\t08:45\tCô Hồng",
+  });
+  assert.deepEqual(committeeImport, { inserted: 1, updated: 0 });
   await committee("student", { login: "not-allowed", name: "Không được tạo" }, 403);
   console.log("OK");
 } finally {

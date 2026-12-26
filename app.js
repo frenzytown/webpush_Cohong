@@ -9,7 +9,7 @@ const roleNames = {
 };
 const permissionLabels = {
   "timetable.view": "Xem thời khóa biểu",
-  "timetable.manage": "Thêm/sửa/xóa tiết học",
+  "timetable.manage": "Quản lý thời khóa biểu (thêm/sửa/xóa/nhập từ mẫu)",
   "students.view": "Xem danh sách học sinh",
   "students.manage": "Quản lý học sinh, cấp lại mật khẩu",
   "subjects.manage": "Quản lý môn học",
@@ -828,10 +828,36 @@ function renderTimetable(data) {
       scheduleDialog.showModal();
       scheduleForm.elements.namedItem("weekday").focus();
     }, true);
+    button(card, "Tải mẫu thời khóa biểu (.tsv)", () => {
+      const template = "\uFEFFThứ\tTiết\tMôn học\tGiờ bắt đầu\tGiờ kết thúc\tGiáo viên phụ trách\n";
+      const url = URL.createObjectURL(new Blob([template], { type: "text/tab-separated-values;charset=utf-8" }));
+      const link = el(document.body, "a", "");
+      link.href = url;
+      link.download = "mau-thoi-khoa-bieu.tsv";
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, false, "subtle");
+    const importForm = form(
+      "Nhập thời khóa biểu từ mẫu",
+      '<label>Chọn tệp TSV<input name="file" type="file" accept=".tsv,text/tab-separated-values,.txt" required></label>',
+      "Nhập thời khóa biểu",
+      async ({ file }) => {
+        if (!(file instanceof File) || !file.size) throw Error("Hãy chọn tệp TSV đã điền.");
+        if (file.size > 1048576) throw Error("Tệp mẫu tối đa 1 MB.");
+        await change("scheduleImport", { text: await file.text() });
+      },
+      {
+        description: "Mỗi dòng là một tiết: Thứ (1=Thứ Hai … 7=Chủ nhật), tiết số (1–12), tên môn đã đăng ký, giờ bắt đầu, giờ kết thúc và giáo viên phụ trách. Thời gian/giáo viên có thể để trống. Tệp nhập sẽ thêm hoặc cập nhật đúng ô thứ-tiết; các ô khác được giữ nguyên. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
+      },
+    );
+    importForm.classList.add("timetable-import-form");
     if (!data.subjects.length) {
       const submit = scheduleForm.querySelector('button[type="submit"]');
       submit.disabled = true;
       el(scheduleForm, "p", "Hãy thêm môn học ở mục Môn học trước khi lập thời khóa biểu.").className = "help";
+      importForm.querySelector('button[type="submit"]').disabled = true;
+      el(importForm, "p", "Hãy đăng ký môn học trước khi nhập thời khóa biểu.").className = "help";
     }
   }
   if (!data.timetable.length) {
@@ -1152,7 +1178,7 @@ function renderPosts(data) {
   el(heading.firstChild, "p", `${visible.length} nội dung${visible.length === 1 ? "" : ""}`).className = "muted";
   const search = el(toolbar, "input", "");
   search.type = "search";
-  search.placeholder = "Tìm nội dung hoặc học sinh";
+  search.placeholder = "Tìm nội dung";
   search.setAttribute("aria-label", "Tìm trong nội dung");
   const list = el(panel, "div", "");
   list.className = "post-list";
@@ -1191,6 +1217,9 @@ function renderPublishForm(data) {
   const contentField = tab === "Điểm"
     ? '<label>Nội dung nhận xét (không bắt buộc)<textarea name="body" rows="4" maxlength="5000" placeholder="Nhận xét thêm về kết quả..."></textarea></label>'
     : '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000" placeholder="Nhập thông tin chia sẻ ..."></textarea></label>';
+  const deadlineField = tab === "Nhắc học tập"
+    ? '<label>Hạn hoàn thành (không bắt buộc)<input type="date" name="dueDay"></label><p class="help">Hạn còn 2 ngày trở xuống sẽ được tô nổi bật cho gia đình.</p>'
+    : "";
   const attachments = '<label>Đính kèm ảnh, PDF, Word hoặc Excel · tối đa 10 MB<input type="file" name="attachment" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"></label>' +
       '<p class="file-note">Ảnh bài tập viết tay có thể được nhận dạng để chèn nội dung vào thông báo. Tệp được gửi kèm để phụ huynh tải xuống.</p>';
   const publishForm = form(
@@ -1199,16 +1228,18 @@ function renderPublishForm(data) {
       subjectField +
       scoreField +
       '<label>Ngày cập nhật<input aria-label="Ngày" type="date" name="day" required></label>' +
+      deadlineField +
       contentField +
       attachments,
     "Gửi thông báo",
-    async ({ recipient, subjectId, score, body, day, attachment }) => {
+    async ({ recipient, subjectId, score, body, day, dueDay, attachment }) => {
       const fields = {
         kind: tab,
         target: !data.canViewStudents || recipient === "0" ? null : recipient || null,
         body,
         day,
       };
+      if (tab === "Nhắc học tập") fields.dueDay = dueDay || null;
       if (tab === "Điểm") fields.subjectId = subjectId;
       if (tab === "Điểm") fields.score = score;
       if (attachment?.size) {
@@ -1282,7 +1313,8 @@ function renderPublishForm(data) {
 
 function renderPostCard(parent, post, data) {
   const card = el(parent, "article", "");
-  card.className = `post-card${post.hidden ? " is-hidden" : ""}${post.pinned ? " is-pinned" : ""}`;
+  const deadlineStatus = post.kind === "Nhắc học tập" ? reminderDeadlineStatus(post.due_day) : null;
+  card.className = `post-card${post.hidden ? " is-hidden" : ""}${post.pinned ? " is-pinned" : ""}${deadlineStatus ? ` is-deadline-${deadlineStatus.state}` : ""}`;
   card.dataset.kind = post.kind;
   const audience = data.students.filter((student) => !post.target || student.id === post.target);
   const recipient = post.target
@@ -1300,6 +1332,13 @@ function renderPostCard(parent, post, data) {
   }
   const pill = el(metadata, "span", post.kind);
   pill.className = "pill";
+  if (post.due_day) {
+    el(metadata, "span", `Hạn: ${post.due_day.split("-").reverse().join("/")}`);
+    if (deadlineStatus) {
+      const deadlinePill = el(metadata, "span", deadlineStatus.label);
+      deadlinePill.className = `pill deadline-pill deadline-pill-${deadlineStatus.state}`;
+    }
+  }
   if (post.kind === "Điểm") {
     el(metadata, "span", post.subject_name || "Chưa phân môn");
     if (post.score !== null && post.score !== undefined)
@@ -1349,18 +1388,20 @@ function renderPostCard(parent, post, data) {
         isGrade ? "Chỉnh sửa điểm" : "Chỉnh sửa nội dung",
         (isGrade
           ? '<label>Điểm số<input name="score" type="text" inputmode="decimal" required pattern="(?:10(?:[,.]0{1,2})?|[0-9](?:[,.][0-9]{1,2})?)" placeholder="Ví dụ: 5,6 hoặc 9,5"></label><label>Nội dung nhận xét (không bắt buộc)<textarea name="body" rows="4" maxlength="5000"></textarea></label>'
-          : '<label>Nội dung<textarea name="body" rows="4" required maxlength="5000"></textarea></label>'),
+          : `<label>Nội dung<textarea name="body" rows="4" required maxlength="5000"></textarea></label>${post.kind === "Nhắc học tập" ? '<label>Hạn hoàn thành (không bắt buộc)<input type="date" name="dueDay"></label>' : ""}`),
         "Lưu thay đổi",
         (values) => change("edit", {
           id: post.id,
           body: values.body,
           ...(isGrade ? { score: values.score } : {}),
+          ...(post.kind === "Nhắc học tập" ? { dueDay: values.dueDay || null } : {}),
         }),
       );
       if (isGrade) {
         editForm.elements.score.value = post.score == null ? "" : String(post.score).replace(".", ",");
       }
       editForm.elements.body.value = post.body || "";
+      if (post.kind === "Nhắc học tập") editForm.elements.dueDay.value = post.due_day || "";
       editForm.scrollIntoView({ behavior: "smooth", block: "center" });
       (isGrade ? editForm.elements.score : editForm.elements.body).focus();
     });
@@ -1375,6 +1416,19 @@ function renderPostCard(parent, post, data) {
   }
 }
 
+function reminderDeadlineStatus(dueDay) {
+  if (typeof dueDay !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dueDay)) return null;
+  const [year, month, day] = dueDay.split("-").map(Number);
+  const deadline = Date.UTC(year, month - 1, day);
+  const now = new Date();
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysLeft = Math.round((deadline - today) / 86400000);
+  if (daysLeft < 0) return { state: "overdue", label: "Đã quá hạn" };
+  if (daysLeft <= 2)
+    return { state: "soon", label: daysLeft === 0 ? "Hạn hôm nay" : `Còn ${daysLeft} ngày` };
+  return null;
+}
+
 async function change(action, data) {
   const result = await api(action, data);
   if (action === "studentsReset")
@@ -1386,6 +1440,8 @@ async function change(action, data) {
     setNotice(`Đã ${data.hidden ? "ẩn" : "hiện lại"} ${data.ids.length} học sinh thành công.`);
   } else if (action === "studentsReset") {
     setNotice(`Đã cấp mật khẩu tạm chung 123456aA@ cho ${result.accounts.length} tài khoản. Mỗi phụ huynh phải đổi mật khẩu ngay lần đăng nhập đầu tiên.`);
+  } else if (action === "scheduleImport") {
+    setNotice(`Đã nhập thời khóa biểu: thêm ${result.inserted} tiết, cập nhật ${result.updated} tiết.`);
   } else {
     setNotice("Thao tác đã hoàn tất thành công.");
   }

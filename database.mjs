@@ -392,6 +392,7 @@ export async function initializeDatabase(db, options = {}) {
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS score NUMERIC;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE posts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
+    ALTER TABLE posts ADD COLUMN IF NOT EXISTS due_day DATE;
     CREATE TABLE IF NOT EXISTS reads(
       post INTEGER REFERENCES posts(id) ON DELETE CASCADE,
       uid INTEGER REFERENCES users(id),

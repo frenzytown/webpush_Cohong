@@ -231,6 +231,11 @@ input[type="file"]::file-selector-button { margin-right: 10px; padding: 6px 10px
 .post-card { border-left: 4px solid var(--cyan); }
 .post-card[data-kind="Điểm"] { border-left-color: #f0a535; }
 .post-card[data-kind="Nhắc học tập"] { border-left-color: #7d72d5; }
+.post-card.is-deadline-soon { border-left-color: #d78a12; background: #fffaf0; }
+.post-card.is-deadline-overdue { border-left-color: #c54444; background: #fff5f4; }
+.deadline-pill { font-size: 12px; }
+.deadline-pill-soon { color: #82530a; background: #ffedc2; }
+.deadline-pill-overdue { color: #9b2828; background: #ffe0dd; }
 .post-card.is-hidden { opacity: .72; background: #f8fafc; }
 .student-head { display: flex; align-items: center; gap: 12px; }
 .student-avatar {
