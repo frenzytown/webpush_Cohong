@@ -1028,7 +1028,7 @@ function renderStudents(data) {
   const resetSelected = button(bulkActions, "Cấp lại mật khẩu đã chọn", async () => {
     const ids = [...selectedIds];
     if (!ids.length) return;
-    if (!confirm(`Tạo mật khẩu tạm riêng cho ${ids.length} tài khoản đã chọn? Mỗi phụ huynh phải đổi mật khẩu khi đăng nhập lần đầu.`)) return;
+    if (!confirm(`Cấp mật khẩu chung 123456aA@ cho ${ids.length} tài khoản đã chọn? Tất cả phụ huynh phải đổi mật khẩu ngay lần đăng nhập đầu tiên.`)) return;
     await change("studentsReset", { ids });
   });
   const updateBulkControls = (visibleStudents) => {
@@ -1125,7 +1125,7 @@ function renderImportResults(accounts) {
   const card = el(panel, "section", "");
   card.className = "card credentials-card";
   el(card, "h2", "Tài khoản đã tạo");
-  el(card, "p", "Hãy lưu hoặc sao chép thông tin này ngay và gửi riêng cho từng gia đình. Mỗi tài khoản có mật khẩu tạm riêng và phải đổi mật khẩu khi đăng nhập lần đầu.").className = "help";
+  el(card, "p", "Hãy lưu hoặc sao chép thông tin này ngay và gửi riêng cho từng gia đình. Người dùng phải đổi mật khẩu khi đăng nhập lần đầu.").className = "help";
   const area = el(card, "textarea", accounts.join("\n"));
   area.readOnly = true;
   area.setAttribute("aria-label", "Danh sách tài khoản và mật khẩu tạm");
@@ -1385,7 +1385,7 @@ async function change(action, data) {
   } else if (action === "studentsVisibility") {
     setNotice(`Đã ${data.hidden ? "ẩn" : "hiện lại"} ${data.ids.length} học sinh thành công.`);
   } else if (action === "studentsReset") {
-    setNotice(`Đã cấp mật khẩu tạm riêng cho ${result.accounts.length} tài khoản. Hãy lưu thông tin trong danh sách bên dưới và gửi riêng cho từng gia đình.`);
+    setNotice(`Đã cấp mật khẩu tạm chung 123456aA@ cho ${result.accounts.length} tài khoản. Mỗi phụ huynh phải đổi mật khẩu ngay lần đăng nhập đầu tiên.`);
   } else {
     setNotice("Thao tác đã hoàn tất thành công.");
   }

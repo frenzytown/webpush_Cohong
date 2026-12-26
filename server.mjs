@@ -22,6 +22,7 @@ process.umask(0o077);
 const token = () => randomBytes(32).toString("hex");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const temporaryPassword = () => randomBytes(24).toString("base64url");
+const BULK_RESET_PASSWORD = "123456aA@";
 const MAX_API_BODY_BYTES = 15 * 1024 * 1024;
 const LOGIN_WINDOW_MS = 60000;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
@@ -888,12 +889,11 @@ export async function createApp(db, env = process.env) {
             );
           } else {
             for (const student of students) {
-              const pass = temporaryPassword();
               await client.query(
                 "UPDATE users SET salt=$1,hash=$2,must_change_password=TRUE,failed_login_attempts=0,login_locked_until=NULL WHERE id=$3",
-                [...password(pass), student.id],
+                [...password(BULK_RESET_PASSWORD), student.id],
               );
-              resetCredentials.push({ login: student.login, password: pass });
+              resetCredentials.push({ login: student.login, password: BULK_RESET_PASSWORD });
             }
             await client.query(
               `DELETE FROM sessions WHERE uid IN (${ids.map((_, index) => `$${index + 1}`).join(",")})`,

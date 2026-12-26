@@ -982,8 +982,7 @@ try {
   );
   const resetResult = await teacherAgain("studentsReset", { ids: batchStudentIds });
   assert.equal(resetResult.accounts.length, 2);
-  assert.notEqual(resetResult.accounts[0].password, resetResult.accounts[1].password);
-  assert.ok(resetResult.accounts.every(({ password }) => /^[A-Za-z0-9_-]{32}$/.test(password)));
+  assert.ok(resetResult.accounts.every(({ password }) => password === "123456aA@"));
   for (const login of ["0912345670", "0912345671"]) {
     const account = client();
     const resetPassword = resetResult.accounts.find((entry) => entry.login === login).password;
