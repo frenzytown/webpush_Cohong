@@ -24,6 +24,7 @@ let tab = tabs[0];
 let classId = null;
 let state = null;
 let recentAccounts = [];
+let messagePeerId = null;
 let installPrompt = null;
 let busy = false;
 let busyOverlay = null;
@@ -396,6 +397,8 @@ async function refresh() {
   if (data.canViewStudents || data.canManageStudents) visibleTabs.push("Học sinh");
   if (data.canManageSubjects) visibleTabs.push("Môn học");
   if (data.canViewTimetable || data.canManageTimetable) visibleTabs.push("Thời khóa biểu");
+  if (["teacher", "family", "committee"].includes(data.role)) visibleTabs.push("Tin nhắn");
+  if (["teacher", "family"].includes(data.role)) visibleTabs.push("Đơn xin nghỉ");
   visibleTabs.push("Tài khoản");
   for (const name of visibleTabs) {
     button($("#tabNav"), name, async () => {
@@ -421,7 +424,164 @@ async function refresh() {
   if (tab === "Môn học" && data.canManageSubjects && !data.archived)
     return renderSubjects(data);
   if (tab === "Thời khóa biểu") return renderTimetable(data);
+  if (tab === "Tin nhắn") return renderMessages(data);
+  if (tab === "Đơn xin nghỉ") return renderLeaveRequests(data);
   return renderPosts(data);
+}
+
+async function renderMessages(data) {
+  const card = el(panel, "section", "");
+  card.className = "card messaging-card";
+  const heading = el(card, "div", "");
+  heading.className = "section-heading";
+  const title = el(heading, "div", "");
+  el(title, "h2", "Tin nhắn riêng");
+  el(title, "p", "Trao đổi 1–1 với thành viên thuộc lớp này.").className = "muted";
+  const layout = el(card, "div", "");
+  layout.className = "messaging-layout";
+  const peerList = el(layout, "nav", "");
+  peerList.className = "message-peer-list";
+  peerList.setAttribute("aria-label", "Danh sách hội thoại");
+  const thread = el(layout, "section", "");
+  thread.className = "message-thread";
+  const peersData = await api("messagesState");
+  const peers = peersData.peers.sort((first, second) =>
+    Number(second.unread_count > 0) - Number(first.unread_count > 0) ||
+    String(second.latest_at || "").localeCompare(String(first.latest_at || "")) ||
+    String(first.name).localeCompare(String(second.name), "vi"),
+  );
+  peerList.replaceChildren();
+  if (!peers.some((peer) => peer.id === messagePeerId)) messagePeerId = peers[0]?.id || null;
+  for (const peer of peers) {
+    const label = peer.parent_name || peer.name;
+    const choice = button(peerList, "", async () => {
+      messagePeerId = peer.id;
+      await drawThread();
+    }, peer.id === messagePeerId, "message-peer");
+    choice.setAttribute("aria-label", `${label}${peer.unread_count ? `, ${peer.unread_count} tin chưa đọc` : ""}`);
+    choice.dataset.peerId = peer.id;
+    el(choice, "strong", label);
+    el(choice, "span", peer.account_type === "teacher" ? "Giáo viên" : peer.account_type === "committee" ? "Ban phụ huynh" : "Gia đình").className = "message-peer-role";
+    if (peer.unread_count) el(choice, "span", String(peer.unread_count)).className = "message-unread-count";
+  }
+
+  async function drawThread() {
+    thread.replaceChildren();
+    const peer = peers.find((entry) => entry.id === messagePeerId);
+    if (!peer) {
+      const empty = el(thread, "div", "");
+      empty.className = "empty-state";
+      el(empty, "span", "✉️");
+      el(empty, "p", "Chưa có thành viên để bắt đầu hội thoại.");
+      return;
+    }
+    const peerName = peer.parent_name || peer.name;
+    const threadHeading = el(thread, "div", "");
+    threadHeading.className = "message-thread-heading";
+    el(threadHeading, "h3", peerName);
+    el(threadHeading, "span", peer.account_type === "teacher" ? "Giáo viên" : peer.account_type === "committee" ? "Ban phụ huynh" : "Gia đình").className = "muted";
+    const result = await api("messageThread", { recipientId: peer.id });
+    peer.unread_count = 0;
+    const peerButton = peerList.querySelector(`[data-peer-id="${peer.id}"]`);
+    peerButton?.setAttribute("aria-label", peerName);
+    peerButton?.querySelector(".message-unread-count")?.remove();
+    const messages = el(thread, "div", "");
+    messages.className = "message-list";
+    if (!result.messages.length) el(messages, "p", "Chưa có tin nhắn. Hãy bắt đầu cuộc trò chuyện.").className = "muted";
+    for (const entry of result.messages) {
+      const own = entry.sender_id === data.userId;
+      const bubble = el(messages, "article", "");
+      bubble.className = `message-bubble${own ? " is-own" : ""}`;
+      el(bubble, "strong", own ? "Bạn" : entry.sender_name);
+      el(bubble, "p", entry.body);
+      el(bubble, "time", new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" }).format(new Date(entry.created_at)));
+    }
+    if (data.archived) {
+      el(thread, "p", "Lớp đang lưu trữ; không thể gửi tin nhắn mới.").className = "help";
+      return;
+    }
+    const composer = form(
+      "",
+      '<label>Tin nhắn<textarea name="body" rows="3" required maxlength="2000" placeholder="Nhập nội dung trao đổi..."></textarea></label><p class="help">Tối đa 2.000 ký tự.</p>',
+      "Gửi tin nhắn",
+      async ({ body }) => {
+        await api("messageSend", { recipientId: peer.id, body });
+        await refresh();
+        setNotice("Đã gửi tin nhắn.");
+      },
+      { parent: thread, className: "message-composer" },
+    );
+    composer.elements.body.focus();
+  }
+
+  await drawThread();
+}
+
+async function renderLeaveRequests(data) {
+  const card = el(panel, "section", "");
+  card.className = "card leave-requests-card";
+  const heading = el(card, "div", "");
+  heading.className = "section-heading";
+  const title = el(heading, "div", "");
+  el(title, "h2", "Đơn xin nghỉ");
+  el(title, "p", data.role === "teacher" ? "Xem và xử lý đơn của học sinh trong lớp đang chọn." : "Gửi đơn cho giáo viên phụ trách và theo dõi trạng thái.").className = "muted";
+  const { requests } = await api("leaveState");
+  const statusLabels = { pending: "Chờ xử lý", approved: "Đã duyệt", rejected: "Đã từ chối" };
+  if (data.role === "family" && !data.archived) {
+    const requestForm = form(
+      "Gửi đơn xin nghỉ",
+      '<label>Từ ngày<input type="date" name="fromDay" required></label><label>Đến ngày<input type="date" name="toDay" required></label><label>Lý do<textarea name="reason" rows="3" required maxlength="500" placeholder="Nêu ngắn gọn lý do xin nghỉ"></textarea></label><p class="help">Tối đa 500 ký tự. Đơn sẽ được gửi cho giáo viên phụ trách lớp.</p>',
+      "Gửi đơn",
+      async (fields) => {
+        await api("leaveCreate", fields);
+        await refresh();
+        setNotice("Đã gửi đơn xin nghỉ cho giáo viên.");
+      },
+      { parent: card, className: "leave-request-form" },
+    );
+    requestForm.elements.fromDay.value = new Date().toLocaleDateString("sv-SE");
+    requestForm.elements.toDay.value = requestForm.elements.fromDay.value;
+  }
+  if (data.archived && data.role === "family")
+    el(card, "p", "Lớp đã lưu trữ; không thể gửi đơn mới.").className = "archive-notice";
+  const listHeading = el(card, "h3", data.role === "teacher" ? "Đơn trong lớp" : "Đơn của học sinh");
+  listHeading.className = "leave-list-heading";
+  const list = el(card, "div", "");
+  list.className = "leave-request-list";
+  if (!requests.length) {
+    const empty = el(list, "div", "");
+    empty.className = "empty-state";
+    el(empty, "span", "🗓️");
+    el(empty, "p", "Chưa có đơn xin nghỉ.");
+  }
+  for (const request of requests) {
+      const row = el(list, "article", "");
+      row.className = "leave-request-item";
+      const rowHeading = el(row, "div", "");
+      rowHeading.className = "leave-request-heading";
+      const studentName = data.role === "teacher" ? request.student_name : data.name;
+      el(rowHeading, "strong", `${studentName} · ${request.from_day === request.to_day ? request.from_day : `${request.from_day} – ${request.to_day}`}`);
+      const status = el(rowHeading, "span", statusLabels[request.status] || request.status);
+      status.className = `pill leave-status is-${request.status}`;
+      if (data.role === "teacher") el(row, "p", `Người gửi: ${request.requester_name}`).className = "muted";
+      el(row, "p", request.reason);
+      if (request.reviewed_at && request.reviewer_name) el(row, "p", `Xử lý bởi ${request.reviewer_name}`).className = "muted";
+      if (data.role === "teacher" && request.status === "pending") {
+        const actions = el(row, "div", "");
+        actions.className = "leave-request-actions";
+        button(actions, "Duyệt", async () => {
+          await api("leaveReview", { id: request.id, status: "approved" });
+          await refresh();
+          setNotice("Đã duyệt đơn xin nghỉ.");
+        }, true);
+        button(actions, "Từ chối", async () => {
+          if (!confirm(`Từ chối đơn xin nghỉ của ${studentName}?`)) return;
+          await api("leaveReview", { id: request.id, status: "rejected" });
+          await refresh();
+          setNotice("Đã từ chối đơn xin nghỉ.");
+        }, false, "subtle");
+      }
+  }
 }
 
 function renderClassManagement(data) {

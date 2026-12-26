@@ -540,4 +540,36 @@ export async function initializeDatabase(db, options = {}) {
       CHECK((choice='other' AND opinion<>'') OR (choice<>'other' AND opinion=''))
     )
   `);
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS private_messages(
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      class_id UUID NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      sender UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      recipient UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      read_at TIMESTAMPTZ,
+      CHECK(sender<>recipient)
+    )
+  `);
+  await db.query("CREATE INDEX IF NOT EXISTS private_messages_thread_idx ON private_messages(class_id,sender,recipient,created_at)");
+  await db.query("CREATE INDEX IF NOT EXISTS private_messages_unread_idx ON private_messages(recipient,read_at,class_id)");
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS leave_requests(
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      class_id UUID NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      from_day DATE NOT NULL,
+      to_day DATE NOT NULL,
+      reason VARCHAR(500) NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+      reviewed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+      reviewed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CHECK(from_day<=to_day)
+    )
+  `);
+  await db.query("CREATE INDEX IF NOT EXISTS leave_requests_class_status_idx ON leave_requests(class_id,status,created_at DESC)");
+  await db.query("CREATE INDEX IF NOT EXISTS leave_requests_family_idx ON leave_requests(created_by,created_at DESC)");
 }

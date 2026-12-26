@@ -390,6 +390,10 @@ try {
   assert.match(appSource, /Đăng nhập hiện tại/);
   assert.match(appSource, /5 MiB/);
   assert.match(appSource, /function openQuickStudentPost/);
+  assert.match(appSource, /function renderMessages/);
+  assert.match(appSource, /function renderLeaveRequests/);
+  assert.match(appSource, /Tin nhắn riêng/);
+  assert.match(appSource, /Đơn xin nghỉ/);
   assert.match(appSource, /Nhắc học tập nhanh/);
   assert.match(appSource, /Thông báo điểm nhanh/);
   assert.match(appSource, /renderRefreshControl/);
@@ -398,6 +402,8 @@ try {
   assert.match(stylesSource, /\.poll-vote-panel/);
   assert.match(stylesSource, /\.refresh-control/);
   assert.match(stylesSource, /\.quick-action-dialog/);
+  assert.match(stylesSource, /\.messaging-layout/);
+  assert.match(stylesSource, /\.leave-request-item/);
   assert.match(stylesSource, /@media \(max-width: 760px\)/);
   const passwordFormSource = appSource.match(/function renderPasswordForm\(required = false\) \{([\s\S]*?)\n\}/)?.[1];
   assert.ok(passwordFormSource);
@@ -487,6 +493,67 @@ try {
   assert.ok(teacherDirectoryState.students.every((entry) => entry.is_logged_in === false));
   await firstLogin(a, "0912345670", familyInitialPasswords.get("0912345670"));
   await firstLogin(b, "0912345671", familyInitialPasswords.get("0912345671"));
+  const teacherUserId = (await t("state")).userId;
+  const familyUserId = (await a("state")).userId;
+  const siblingUserId = (await b("state")).userId;
+  const familyPeers = await a("messagesState");
+  assert.ok(
+    familyPeers.peers.some((peer) => peer.id === teacherUserId && peer.account_type === "teacher"),
+    JSON.stringify({ teacherUserId, peers: familyPeers.peers }),
+  );
+  assert.ok(familyPeers.peers.some((peer) => peer.id === siblingUserId));
+  assert.ok(!("phone" in familyPeers.peers[0]) && !("email" in familyPeers.peers[0]));
+  assert.ok(!("login" in familyPeers.peers[0]));
+  await a("messageSend", { recipientId: teacherUserId, body: "Xin trao đổi riêng với cô." });
+  const teacherMessages = await t("messagesState");
+  assert.equal(teacherMessages.peers.find((peer) => peer.id === familyUserId).unread_count, 1);
+  const teacherThread = await t("messageThread", { recipientId: familyUserId });
+  assert.equal(teacherThread.messages.length, 1);
+  assert.equal(teacherThread.messages[0].body, "Xin trao đổi riêng với cô.");
+  assert.ok(teacherThread.messages[0].read_at);
+  assert.equal((await t("messagesState")).peers.find((peer) => peer.id === familyUserId).unread_count, 0);
+  await b("messageSend", { recipientId: familyUserId, body: "Trao đổi riêng giữa hai gia đình." });
+  const familyThread = await a("messageThread", { recipientId: siblingUserId });
+  assert.equal(familyThread.messages[0].body, "Trao đổi riêng giữa hai gia đình.");
+  assert.ok((await t("messagesState")).peers.some((peer) => peer.id === siblingUserId));
+  await t("studentVisibility", { id: siblingUserId, hidden: true });
+  assert.ok(!(await a("messagesState")).peers.some((peer) => peer.id === siblingUserId));
+  await a("messageSend", { recipientId: siblingUserId, body: "Không thể nhắn tài khoản đã ẩn." }, 404);
+  await t("studentVisibility", { id: siblingUserId, hidden: false });
+  await a("messageSend", { recipientId: teacherUserId, body: "   " }, 400);
+  await a("messageSend", { recipientId: teacherUserId, body: "x".repeat(2001) }, 400);
+  assert.equal((await a("messageThread", { recipientId: siblingUserId })).messages.length, 1);
+  await a("leaveCreate", { fromDay: "2026-01-02", toDay: "2026-01-01", reason: "Không khỏe" }, 400);
+  await a("leaveCreate", { fromDay: "2026-01-01", toDay: "2026-01-01", reason: "x".repeat(501) }, 400);
+  await a("leaveCreate", { fromDay: "2026-02-30", toDay: "2026-03-01", reason: "Không khỏe" }, 400);
+  await a("leaveCreate", { fromDay: "2026-01-01", toDay: "2026-01-02", reason: "   " }, 400);
+  await a("leaveCreate", {
+    fromDay: "2026-01-12",
+    toDay: "2026-01-13",
+    reason: "Em bị sốt, gia đình xin phép nghỉ học.",
+  });
+  const familyLeave = (await a("leaveState")).requests[0];
+  assert.equal(familyLeave.status, "pending");
+  assert.equal(familyLeave.student_id, familyUserId);
+  assert.equal(familyLeave.from_day, "2026-01-12");
+  assert.equal((await b("leaveState")).requests.length, 0);
+  const teacherLeave = (await t("leaveState")).requests.find((request) => request.id === familyLeave.id);
+  assert.equal(teacherLeave.student_name, "0912345670");
+  assert.equal(teacherLeave.requester_name, "0912345670");
+  await a("leaveReview", { id: familyLeave.id, status: "approved" }, 403);
+  await other("leaveReview", { id: familyLeave.id, status: "approved" }, 409);
+  await t("leaveReview", { id: familyLeave.id, status: "approved" });
+  assert.equal((await a("leaveState")).requests[0].status, "approved");
+  await t("leaveReview", { id: familyLeave.id, status: "rejected" }, 409);
+  await b("leaveCreate", {
+    fromDay: "2026-01-15",
+    toDay: "2026-01-15",
+    reason: "Gia đình có việc.",
+  });
+  const siblingLeave = (await t("leaveState")).requests.find((request) => request.student_id === siblingUserId);
+  assert.ok(siblingLeave);
+  await t("leaveReview", { id: siblingLeave.id, status: "rejected" });
+  assert.equal((await b("leaveState")).requests[0].status, "rejected");
   assert.ok((await t("state")).accountDirectory
     .filter((entry) => ["0912345670", "0912345671"].includes(entry.login))
     .every((entry) => entry.is_logged_in === true));

@@ -904,6 +904,119 @@ export async function createApp(db, env = process.env) {
           activeStudentCount,
           posts,
         });
+      } else if (["messagesState", "messageThread", "messageSend"].includes(action)) {
+        const canUseMessages =
+          ["teacher", "family", "committee"].includes(role) &&
+          (role === "teacher" ? classInfo.teacher === user.id : user.class_id === owner);
+        permit(canUseMessages);
+        if (action === "messagesState") {
+          const { rows: classUsers } = await db.query(
+            "SELECT id,name,parent_name,account_type,login FROM users WHERE class_id=$1 AND hidden IS NOT TRUE",
+            [owner],
+          );
+          const classPeers = classUsers.filter(
+            (peer) => peer.login != null && peer.id !== user.id && ["family", "committee"].includes(peer.account_type),
+          );
+          const { rows: teacherRows } = classInfo.teacher
+            ? await db.query("SELECT id,name,parent_name,account_type,login FROM users WHERE id=$1", [classInfo.teacher])
+            : { rows: [] };
+          const teachers = teacherRows.filter(
+            (peer) => peer.login != null && peer.id !== user.id && peer.account_type === "teacher",
+          );
+          const peers = [...teachers, ...classPeers];
+          const { rows: summaries } = await db.query(
+            "SELECT CASE WHEN sender=$2 THEN recipient ELSE sender END AS peer_id,SUM(CASE WHEN recipient=$2 AND read_at IS NULL THEN 1 ELSE 0 END) AS unread_count,MAX(created_at) AS latest_at FROM private_messages WHERE class_id=$1 AND (sender=$2 OR recipient=$2) GROUP BY CASE WHEN sender=$2 THEN recipient ELSE sender END",
+            [owner, user.id],
+          );
+          const summaryByPeer = new Map(summaries.map((summary) => [summary.peer_id, summary]));
+          return send({
+            peers: peers.map((peer) => ({
+              id: peer.id,
+              name: peer.name,
+              parent_name: peer.parent_name,
+              account_type: peer.account_type,
+              unread_count: Number(summaryByPeer.get(peer.id)?.unread_count || 0),
+              latest_at: summaryByPeer.get(peer.id)?.latest_at || null,
+            })),
+          });
+        } else {
+          check(isUuid(body.recipientId) && body.recipientId !== user.id, "Người nhận không hợp lệ");
+          const { rows: recipients } = await db.query(
+            "SELECT id,class_id,account_type,login,hidden FROM users WHERE id=$1",
+            [body.recipientId],
+          );
+          const recipient = recipients[0];
+          const isClassPeer =
+            recipient?.login != null &&
+            !recipient.hidden &&
+            ["family", "committee"].includes(recipient.account_type) &&
+            recipient.class_id === owner;
+          const isTeacherPeer =
+            recipient?.login != null &&
+            recipient.account_type === "teacher" &&
+            recipient.id === classInfo.teacher;
+          check(recipient && recipient.id !== user.id && (isClassPeer || isTeacherPeer), "Không tìm thấy người nhận trong lớp", 404);
+          if (action === "messageSend") {
+            check(!archived, "Lớp đã lưu trữ, không thể gửi tin nhắn", 403);
+            check(valid(body.body, 2000), "Tin nhắn cần từ 1 đến 2000 ký tự");
+            await db.query(
+              "INSERT INTO private_messages(id,class_id,sender,recipient,body) VALUES($1,$2,$3,$4,$5)",
+              [randomUUID(), owner, user.id, body.recipientId, body.body.trim()],
+            );
+            return send({});
+          } else {
+            await db.query(
+              "UPDATE private_messages SET read_at=CURRENT_TIMESTAMP WHERE class_id=$1 AND sender=$2 AND recipient=$3 AND read_at IS NULL",
+              [owner, body.recipientId, user.id],
+            );
+            const { rows: messages } = await db.query(
+              "SELECT messages.id,messages.sender AS sender_id,messages.recipient AS recipient_id,messages.body,messages.created_at,messages.read_at,COALESCE(sender.parent_name,sender.name) AS sender_name FROM private_messages messages JOIN users sender ON sender.id=messages.sender WHERE messages.class_id=$1 AND ((messages.sender=$2 AND messages.recipient=$3) OR (messages.sender=$3 AND messages.recipient=$2)) ORDER BY messages.created_at DESC LIMIT 100",
+              [owner, user.id, body.recipientId],
+            );
+            return send({ messages: messages.reverse() });
+          }
+        }
+      } else if (["leaveState", "leaveCreate", "leaveReview"].includes(action)) {
+        permit(
+          role === "family"
+            ? user.class_id === owner
+            : role === "teacher" && classInfo.teacher === user.id,
+        );
+        if (action === "leaveState") {
+          const { rows: requests } = role === "teacher"
+            ? await db.query(
+              "SELECT requests.id,requests.student_id,requests.from_day,requests.to_day,requests.reason,requests.status,requests.created_at,requests.reviewed_at,student.name AS student_name,COALESCE(requester.parent_name,requester.name) AS requester_name,reviewer.name AS reviewer_name FROM leave_requests requests JOIN users student ON student.id=requests.student_id JOIN users requester ON requester.id=requests.created_by LEFT JOIN users reviewer ON reviewer.id=requests.reviewed_by WHERE requests.class_id=$1 ORDER BY CASE WHEN requests.status='pending' THEN 0 ELSE 1 END,requests.created_at DESC LIMIT 200",
+              [owner],
+            )
+            : await db.query(
+              "SELECT id,student_id,from_day,to_day,reason,status,created_at,reviewed_at FROM leave_requests WHERE class_id=$1 AND created_by=$2 ORDER BY created_at DESC LIMIT 100",
+              [owner, user.id],
+            );
+          return send({
+            requests: requests.map((request) => ({
+              ...request,
+              from_day: request.from_day instanceof Date ? request.from_day.toISOString().slice(0, 10) : String(request.from_day).slice(0, 10),
+              to_day: request.to_day instanceof Date ? request.to_day.toISOString().slice(0, 10) : String(request.to_day).slice(0, 10),
+            })),
+          });
+        }
+        if (action === "leaveCreate") {
+          permit(role === "family" && !archived);
+          check(validDate(body.fromDay) && validDate(body.toDay) && body.fromDay <= body.toDay, "Chọn khoảng ngày nghỉ hợp lệ");
+          check(valid(body.reason, 500), "Lý do cần từ 1 đến 500 ký tự");
+          await db.query(
+            "INSERT INTO leave_requests(id,class_id,student_id,created_by,from_day,to_day,reason) VALUES($1,$2,$3,$3,$4,$5,$6)",
+            [randomUUID(), owner, user.id, body.fromDay, body.toDay, body.reason.trim()],
+          );
+          return send({});
+        }
+        permit(role === "teacher");
+        check(isUuid(body.id) && ["approved", "rejected"].includes(body.status), "Trạng thái xử lý không hợp lệ");
+        const { rowCount } = await db.query(
+          "UPDATE leave_requests SET status=$1,reviewed_by=$2,reviewed_at=CURRENT_TIMESTAMP WHERE id=$3 AND class_id=$4 AND status='pending'",
+          [body.status, user.id, body.id, owner],
+        );
+        check(rowCount, "Đơn không còn chờ xử lý hoặc không thuộc lớp này", 409);
       } else if (action === "password" || action === "reset") {
         if (action === "reset") check(isUuid(body.id), "Mã học sinh không hợp lệ");
         check(
