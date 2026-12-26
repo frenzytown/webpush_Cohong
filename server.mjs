@@ -20,7 +20,13 @@ process.umask(0o077);
 
 const token = () => randomBytes(32).toString("hex");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
-const DEFAULT_PASSWORD = "123456aA@";
+const temporaryPassword = () => randomBytes(24).toString("base64url");
+const MAX_API_BODY_BYTES = 15 * 1024 * 1024;
+const LOGIN_WINDOW_MS = 60000;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const MAX_LOGIN_ATTEMPTS_PER_WINDOW = 12;
+const MAX_TRACKED_LOGIN_ADDRESSES = 10000;
+const LOGIN_FAILURE_MESSAGE = "Sai tài khoản hoặc mật khẩu";
 let lastPostTimestamp = 0;
 let lastClassTimestamp = 0;
 const nextPostTimestamp = () => {
@@ -41,6 +47,25 @@ function check(ok, message = "Dữ liệu không hợp lệ", status = 400) {
 
 function valid(value, maxLength = 100) {
   return typeof value === "string" && value.trim() && value.length <= maxLength;
+}
+
+function normalizePhone(value) {
+  if (
+    (typeof value !== "string" && typeof value !== "number") ||
+    !/^[+\d\s().-]+$/.test(String(value).trim())
+  )
+    return null;
+  const digits = String(value).replace(/\D/g, "");
+  if (/^84\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
+  if (/^\d{9}$/.test(digits)) return `0${digits}`;
+  return /^0\d{9}$/.test(digits) ? digits : null;
+}
+
+async function getExistingPhones(db) {
+  const { rows } = await db.query("SELECT login,phone FROM users");
+  return new Set(
+    rows.flatMap(({ login, phone }) => [login, phone].map(normalizePhone).filter(Boolean)),
+  );
 }
 
 function parseScore(value) {
@@ -98,7 +123,7 @@ function verifyPassword(value, salt, stored) {
   );
 }
 
-export async function addTeacher(db, login, name, pass = DEFAULT_PASSWORD) {
+export async function addTeacher(db, login, name, pass = temporaryPassword()) {
   check(valid(login, 50) && valid(name) && !login.match(/\s/));
   const existing = await db.query("SELECT id FROM users WHERE login=$1", [login]);
   check(!existing.rowCount, "Tên đăng nhập đã tồn tại");
@@ -111,9 +136,10 @@ export async function addTeacher(db, login, name, pass = DEFAULT_PASSWORD) {
     "INSERT INTO classes(id,name,teacher,created_at) VALUES($1,$2,$3,$4)",
     [randomUUID(), name, rows[0].id, nextClassTimestamp()],
   );
+  return pass;
 }
 
-export async function addAdmin(db, login, name, pass = DEFAULT_PASSWORD) {
+export async function addAdmin(db, login, name, pass = temporaryPassword()) {
   check(valid(login, 50) && valid(name) && !login.match(/\s/));
   const existing = await db.query("SELECT id FROM users WHERE login=$1", [login]);
   check(!existing.rowCount, "Tên đăng nhập đã tồn tại");
@@ -122,13 +148,34 @@ export async function addAdmin(db, login, name, pass = DEFAULT_PASSWORD) {
     "INSERT INTO users(id,login,name,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,'admin',$4,$5,TRUE) RETURNING id",
     [id, login, name, ...password(pass)],
   );
+  return pass;
 }
 
 export async function createApp(db, env = process.env) {
   await initializeDatabase(db);
   const { notify, publicKey } = await features(db, env);
   const attempts = new Map();
+  let lastAttemptSweep = 0;
   const port = Number(env.PORT || 3000);
+  const loginAddress = (ip, login) =>
+    `${ip || "unknown"}\0${typeof login === "string" ? login.trim().toLowerCase().slice(0, 100) : "invalid"}`;
+
+  const recordLoginAttempt = (ip, login, now) => {
+    if (now - lastAttemptSweep >= LOGIN_WINDOW_MS) {
+      for (const [address, entry] of attempts)
+        if (now - entry.startedAt >= LOGIN_WINDOW_MS) attempts.delete(address);
+      lastAttemptSweep = now;
+    }
+    const address = loginAddress(ip, login);
+    let entry = attempts.get(address);
+    if (!entry || now - entry.startedAt >= LOGIN_WINDOW_MS)
+      entry = { startedAt: now, count: 0 };
+    check(entry.count < MAX_LOGIN_ATTEMPTS_PER_WINDOW, "Thử lại sau một phút", 429);
+    entry.count++;
+    if (!attempts.has(address) && attempts.size >= MAX_TRACKED_LOGIN_ADDRESSES)
+      attempts.delete(attempts.keys().next().value);
+    attempts.set(address, entry);
+  };
 
   return createServer(async (req, res) => {
     const send = (value) => res.end(JSON.stringify(value));
@@ -178,13 +225,23 @@ export async function createApp(db, env = process.env) {
         "Yêu cầu không hợp lệ",
         403,
       );
-      let raw = "";
-      req.setEncoding("utf8");
+      const contentLength = req.headers["content-length"];
+      check(
+        contentLength === undefined ||
+          (/^\d+$/.test(contentLength) && Number(contentLength) <= MAX_API_BODY_BYTES),
+        "Yêu cầu quá lớn",
+        413,
+      );
+      const chunks = [];
+      let rawBytes = 0;
       for await (const part of req) {
-        raw += part;
-        check(raw.length < 14500000);
+        const chunk = Buffer.from(part);
+        rawBytes += chunk.length;
+        check(rawBytes <= MAX_API_BODY_BYTES, "Yêu cầu quá lớn", 413);
+        chunks.push(chunk);
       }
-      const body = JSON.parse(raw);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      check(body && typeof body === "object" && !Array.isArray(body));
       const action = body.action;
       if (req.headers.origin && action !== "logout")
         check(
@@ -210,42 +267,50 @@ export async function createApp(db, env = process.env) {
 
       if (action === "login") {
         const ip = req.socket.remoteAddress;
-        const recent = (attempts.get(ip) || []).filter((time) => now - time < 60000);
-        check(recent.length < 12, "Thử lại sau một phút", 429);
-        attempts.set(ip, [...recent, now]);
+        recordLoginAttempt(ip, body.login, now);
         check(valid(body.login) && valid(body.pass, 128));
         const { rows: users } = await db.query("SELECT * FROM users WHERE login=$1", [
           body.login,
         ]);
         const user = users[0];
-        check(user, "Sai tài khoản hoặc mật khẩu", 401);
-        check(
-          !user.account_locked,
-          "Tài khoản đã bị khóa do nhập sai mật khẩu quá 5 lần. Vui lòng liên hệ quản trị viên.",
-          423,
-        );
+        check(user, LOGIN_FAILURE_MESSAGE, 401);
+        check(!user.account_locked, LOGIN_FAILURE_MESSAGE, 401);
+        if (
+          user.login_locked_until &&
+          new Date(user.login_locked_until).getTime() > now
+        )
+          check(false, LOGIN_FAILURE_MESSAGE, 401);
+        if (
+          user.login_locked_until &&
+          new Date(user.login_locked_until).getTime() <= now
+        ) {
+          await db.query(
+            "UPDATE users SET failed_login_attempts=0,login_locked_until=NULL WHERE id=$1 AND login_locked_until<=$2 AND account_locked=FALSE",
+            [user.id, new Date(now)],
+          );
+        }
         if (!verifyPassword(body.pass, user.salt, user.hash)) {
           const { rows: updated } = await db.query(
-            "UPDATE users SET failed_login_attempts=failed_login_attempts+1,account_locked=(failed_login_attempts+1 > 5) WHERE id=$1 AND account_locked=FALSE RETURNING failed_login_attempts,account_locked",
-            [user.id],
+            "UPDATE users SET failed_login_attempts=failed_login_attempts+1,login_locked_until=CASE WHEN failed_login_attempts+1 >= 6 THEN $2 ELSE NULL END WHERE id=$1 AND account_locked=FALSE RETURNING failed_login_attempts,login_locked_until",
+            [user.id, new Date(now + LOGIN_LOCK_MS)],
           );
           check(
-            updated[0] && !updated[0].account_locked,
-            "Tài khoản đã bị khóa do nhập sai mật khẩu quá 5 lần. Vui lòng liên hệ quản trị viên.",
-            423,
+            updated[0],
+            LOGIN_FAILURE_MESSAGE,
+            401,
           );
-          check(false, "Sai tài khoản hoặc mật khẩu", 401);
+          check(false, LOGIN_FAILURE_MESSAGE, 401);
         }
         const { rows: activeUsers } = await db.query(
-          "UPDATE users SET failed_login_attempts=0 WHERE id=$1 AND account_locked=FALSE RETURNING id",
+          "UPDATE users SET failed_login_attempts=0,login_locked_until=NULL WHERE id=$1 AND account_locked=FALSE RETURNING id",
           [user.id],
         );
         check(
           activeUsers.length,
-          "Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.",
-          423,
+          LOGIN_FAILURE_MESSAGE,
+          401,
         );
-        attempts.delete(ip);
+        attempts.delete(loginAddress(ip, body.login));
         const sessionToken = token();
         await db.query("DELETE FROM sessions WHERE expires<=$1 OR token=$2", [
           now,
@@ -357,8 +422,8 @@ export async function createApp(db, env = process.env) {
       } else if (action === "createTeacher") {
         permit(admin);
         check(valid(body.login, 50) && !body.login.match(/\s/) && valid(body.name));
-        await addTeacher(db, body.login, body.name);
-        return send({ defaultPassword: DEFAULT_PASSWORD });
+        const initialPassword = await addTeacher(db, body.login, body.name);
+        return send({ initialPassword });
       } else if (action === "adminUserLock") {
         permit(admin);
         check(
@@ -372,12 +437,25 @@ export async function createApp(db, env = process.env) {
           404,
         );
         await db.query(
-          "UPDATE users SET account_locked=$1,failed_login_attempts=CASE WHEN $1 THEN failed_login_attempts ELSE 0 END WHERE id=$2",
+          "UPDATE users SET account_locked=$1,failed_login_attempts=CASE WHEN $1 THEN failed_login_attempts ELSE 0 END,login_locked_until=CASE WHEN $1 THEN login_locked_until ELSE NULL END WHERE id=$2",
           [body.locked, body.id],
         );
         if (body.locked)
           await db.query("DELETE FROM sessions WHERE uid=$1", [body.id]);
         return send({});
+      } else if (action === "adminUserKick") {
+        permit(admin);
+        check(
+          isUuid(body.id) && body.id !== user.id,
+          "Không thể đăng xuất chính tài khoản đang đăng nhập",
+        );
+        const { rows: targetUsers } = await db.query(
+          "SELECT id FROM users WHERE id=$1",
+          [body.id],
+        );
+        check(targetUsers.length, "Không tìm thấy tài khoản", 404);
+        const { rowCount } = await db.query("DELETE FROM sessions WHERE uid=$1", [body.id]);
+        return send({ revoked: rowCount });
       } else if (action === "adminResetUserPassword") {
         permit(admin);
         check(
@@ -392,7 +470,7 @@ export async function createApp(db, env = process.env) {
           404,
         );
         await db.query(
-          "UPDATE users SET salt=$1,hash=$2,must_change_password=TRUE,failed_login_attempts=0,account_locked=FALSE WHERE id=$3",
+          "UPDATE users SET salt=$1,hash=$2,must_change_password=TRUE,failed_login_attempts=0,account_locked=FALSE,login_locked_until=NULL WHERE id=$3",
           [...password(body.pass), body.id],
         );
         await db.query("DELETE FROM sessions WHERE uid=$1", [body.id]);
@@ -411,20 +489,30 @@ export async function createApp(db, env = process.env) {
             (typeof body.email === "string" && body.email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email)),
         );
         check(!(await db.query("SELECT id FROM users WHERE login=$1", [body.login])).rowCount, "Tên đăng nhập đã tồn tại", 409);
+        const initialPassword = temporaryPassword();
         await db.query(
           "INSERT INTO users(id,login,name,class_id,account_type,phone,email,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'committee',$5,$6,$7,$8,TRUE)",
-          [randomUUID(), body.login, body.name, classId, body.phone || null, body.email || null, ...password(DEFAULT_PASSWORD)],
+          [randomUUID(), body.login, body.name, classId, body.phone || null, body.email || null, ...password(initialPassword)],
         );
-        return send({ defaultPassword: DEFAULT_PASSWORD });
+        return send({ initialPassword });
       } else if (action === "profile") {
         check(
-          (body.phone == null || body.phone === "" ||
+          (body.name === undefined || valid(body.name, 100)) &&
+            (body.phone == null || body.phone === "" ||
             (typeof body.phone === "string" && body.phone.length <= 30 && /^[+\d\s().-]+$/.test(body.phone))) &&
             (body.email == null || body.email === "" ||
               (typeof body.email === "string" && body.email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email))),
-          "Số điện thoại hoặc email không hợp lệ",
+          "Tên, số điện thoại hoặc email không hợp lệ",
         );
-        await db.query("UPDATE users SET phone=$1,email=$2 WHERE id=$3", [body.phone || null, body.email || null, user.id]);
+        if (body.name === undefined) {
+          await db.query("UPDATE users SET phone=$1,email=$2 WHERE id=$3", [body.phone || null, body.email || null, user.id]);
+        } else {
+          const nameColumn = role === "family" ? "parent_name" : "name";
+          await db.query(
+            `UPDATE users SET ${nameColumn}=$1,phone=$2,email=$3 WHERE id=$4`,
+            [body.name.trim(), body.phone || null, body.email || null, user.id],
+          );
+        }
         return send({});
       }
 
@@ -501,7 +589,11 @@ export async function createApp(db, env = process.env) {
         ]);
       } else if (action === "recognize") {
         permit(canManageStudents && !archived);
-        check(env.OPENAI_API_KEY, "Chưa cấu hình OPENAI_API_KEY");
+        check(
+          env.OPENAI_API_KEY && env.OPENAI_ALLOW_IMAGE_UPLOAD === "true",
+          "OCR bị tắt. Chỉ quản trị viên hệ thống mới nên bật OPENAI_ALLOW_IMAGE_UPLOAD sau khi đánh giá quyền chia sẻ ảnh.",
+          503,
+        );
         check(/^data:image\/(png|jpeg);base64,/.test(body.file));
         const text = await recognize(body.file);
         check(text, "Không đọc được ảnh. Kiểm tra cấu hình AI.");
@@ -510,25 +602,31 @@ export async function createApp(db, env = process.env) {
         permit(canManageStudents && !archived);
         check(!body.file || body.file.length < 1400000);
         const list = await rows(body);
-        if (/^(stt|họ tên|họ và tên)/i.test(list[0]?.[0])) list.shift();
+        if (/^(stt|họ tên|họ và tên|tên(?: học sinh)?)/i.test(list[0]?.[0])) list.shift();
         check(list.length && list.length <= 60, "Nhập từ 1 đến 60 học sinh");
         const accounts = [];
+        let skipped = 0;
         const client = await db.connect();
         try {
           await client.query("BEGIN");
+          const usedPhones = await getExistingPhones(client);
+          const students = [];
           for (const row of list) {
-            const [name, phone] =
+            const [rawName, rawPhone] =
               row.length >= 3 && /^\d+$/.test(row[0]) ? row.slice(1) : row;
-            const login = String(phone ?? "")
-              .trim()
-              .replace(/^(\d{9})$/, "0$1");
-            check(/^0\d{9}$/.test(login), "Số điện thoại không hợp lệ: " + login);
-            const pass = DEFAULT_PASSWORD;
-            const { rows: existing } = await client.query(
-              "SELECT id FROM users WHERE login=$1",
-              [login],
-            );
-            check(!existing.length, "Tên đăng nhập đã tồn tại");
+            const name = String(rawName ?? "").trim();
+            check(valid(name), "Họ tên học sinh không hợp lệ");
+            const login = normalizePhone(rawPhone);
+            check(login, "Số điện thoại không hợp lệ: " + String(rawPhone ?? "").trim());
+            if (usedPhones.has(login)) {
+              skipped++;
+              continue;
+            }
+            usedPhones.add(login);
+            students.push({ name, login });
+          }
+          for (const { name, login } of students) {
+            const pass = temporaryPassword();
             await client.query(
               "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE)",
               [randomUUID(), login, name, owner, ...password(pass)],
@@ -542,7 +640,7 @@ export async function createApp(db, env = process.env) {
         } finally {
           client.release();
         }
-        return send({ accounts });
+        return send({ accounts, skipped });
       } else if (action === "logout") {
         await db.query("DELETE FROM sessions WHERE token=$1", [key]);
         cookie("");
@@ -639,8 +737,23 @@ export async function createApp(db, env = process.env) {
               "SELECT users.id,users.login,users.name,users.account_type,users.account_locked,users.failed_login_attempts,users.must_change_password,user_class.name AS owner_name FROM users LEFT JOIN classes user_class ON user_class.id=users.class_id WHERE users.login IS NOT NULL ORDER BY users.account_type,users.name,users.login",
             )
           : { rows: [] };
+        let accountDirectory = adminUsers;
+        if (role === "teacher") {
+          const { rows } = await db.query(
+            "SELECT users.id,users.login,users.name,users.account_type,classes.name AS class_name FROM users JOIN classes ON classes.id=users.class_id WHERE users.class_id=$1 AND users.account_type='family' ORDER BY users.name,users.login",
+            [owner],
+          );
+          accountDirectory = rows;
+        } else if (role === "committee") {
+          const { rows } = await db.query(
+            "SELECT users.id,users.login,users.name,users.account_type,classes.name AS class_name FROM users JOIN classes ON classes.id=$1 WHERE users.login IS NOT NULL AND users.account_type<>'family' AND (users.class_id=$1 OR users.id=classes.teacher) ORDER BY users.account_type,users.name,users.login",
+            [owner],
+          );
+          accountDirectory = rows;
+        }
         return send({
           userId: user.id,
+          accountDirectory,
           adminUsers: adminUsers.filter((entry) => entry.id !== user.id),
           teacher,
           role,
@@ -688,22 +801,26 @@ export async function createApp(db, env = process.env) {
           );
         const id = action === "reset" ? body.id : user.id;
         await db.query(
-          "UPDATE users SET salt=$1,hash=$2,must_change_password=$3 WHERE id=$4",
+          "UPDATE users SET salt=$1,hash=$2,must_change_password=$3,failed_login_attempts=0,login_locked_until=NULL WHERE id=$4",
           [...password(body.pass), action === "reset", id],
         );
         await db.query("DELETE FROM sessions WHERE uid=$1", [id]);
       } else if (action === "student") {
         permit(canManageStudents && !archived);
-        check(valid(body.login, 50) && valid(body.name) && !body.login.match(/\s/));
-        const { rows: existing } = await db.query(
-          "SELECT id FROM users WHERE login=$1",
-          [body.login],
+        const login = normalizePhone(body.login);
+        const name = typeof body.name === "string" ? body.name.trim() : body.name;
+        check(login && valid(name), "Nhập họ tên và số điện thoại hợp lệ");
+        check(
+          !(await getExistingPhones(db)).has(login),
+          "Số điện thoại đã tồn tại trong hệ thống",
+          409,
         );
-        check(!existing.length, "Tên đăng nhập đã tồn tại");
+        const initialPassword = temporaryPassword();
         await db.query(
           "INSERT INTO users(id,login,name,class_id,account_type,salt,hash,must_change_password) VALUES($1,$2,$3,$4,'family',$5,$6,TRUE)",
-          [randomUUID(), body.login, body.name, owner, ...password(DEFAULT_PASSWORD)],
+          [randomUUID(), login, name, owner, ...password(initialPassword)],
         );
+        return send({ initialPassword });
       } else if (action === "studentVisibility") {
         permit(canManageStudents && !archived);
         check(isUuid(body.id) && typeof body.hidden === "boolean");
@@ -717,18 +834,14 @@ export async function createApp(db, env = process.env) {
         const ids = studentIds(body.ids);
         if (action === "studentsVisibility") {
           check(typeof body.hidden === "boolean");
-        } else {
-          check(
-            valid(body.pass, 128) && body.pass.length >= 6 && body.pass === body.repeat,
-            "Mật khẩu mới cần từ 6 đến 128 ký tự và nhập lại chính xác",
-          );
         }
+        const resetCredentials = [];
         const client = await db.connect();
         try {
           await client.query("BEGIN");
           const placeholders = ids.map((_, index) => `$${index + 2}`).join(",");
           const { rows: students } = await client.query(
-            `SELECT id FROM users WHERE class_id=$1 AND id IN (${placeholders})`,
+            `SELECT id,login FROM users WHERE class_id=$1 AND id IN (${placeholders})`,
             [owner, ...ids],
           );
           check(
@@ -742,11 +855,14 @@ export async function createApp(db, env = process.env) {
               [body.hidden, owner, ...ids],
             );
           } else {
-            for (const student of students)
+            for (const student of students) {
+              const pass = temporaryPassword();
               await client.query(
-                "UPDATE users SET salt=$1,hash=$2,must_change_password=TRUE WHERE id=$3",
-                [...password(body.pass), student.id],
+                "UPDATE users SET salt=$1,hash=$2,must_change_password=TRUE,failed_login_attempts=0,login_locked_until=NULL WHERE id=$3",
+                [...password(pass), student.id],
               );
+              resetCredentials.push({ login: student.login, password: pass });
+            }
             await client.query(
               `DELETE FROM sessions WHERE uid IN (${ids.map((_, index) => `$${index + 1}`).join(",")})`,
               ids,
@@ -759,7 +875,10 @@ export async function createApp(db, env = process.env) {
         } finally {
           client.release();
         }
-        return send({ updated: ids.length });
+        return send({
+          updated: ids.length,
+          ...(action === "studentsReset" ? { accounts: resetCredentials } : {}),
+        });
       } else if (action === "parentName") {
         permit(role === "family");
         check(valid(body.name, 100));
@@ -997,14 +1116,18 @@ async function main() {
   try {
     if (process.argv[2] === "teacher") {
       await initializeDatabase(db);
-      await addTeacher(db, process.argv[3], process.argv[4]);
+      const initialPassword = await addTeacher(db, process.argv[3], process.argv[4]);
       console.log("Đã tạo tài khoản giáo viên.");
+      console.log("Mật khẩu tạm thời (chỉ hiển thị lần này): " + initialPassword);
+      console.log("Giáo viên phải đổi mật khẩu ở lần đăng nhập đầu tiên.");
       return;
     }
     if (process.argv[2] === "admin") {
       await initializeDatabase(db);
-      await addAdmin(db, process.argv[3], process.argv[4]);
+      const initialPassword = await addAdmin(db, process.argv[3], process.argv[4]);
       console.log("Đã tạo tài khoản quản trị.");
+      console.log("Mật khẩu tạm thời (chỉ hiển thị lần này): " + initialPassword);
+      console.log("Quản trị phải đổi mật khẩu ở lần đăng nhập đầu tiên.");
       return;
     }
     const server = await createApp(db);

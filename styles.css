@@ -254,8 +254,11 @@ input[type="file"]::file-selector-button { margin-right: 10px; padding: 6px 10px
 .timetable-grid caption { padding: 12px; color: var(--navy); background: #f5f8fc; font-size: 14px; font-weight: 700; }
 .timetable-grid th, .timetable-grid td { min-width: 105px; padding: 9px; border: 1px solid var(--line); text-align: center; vertical-align: top; }
 .timetable-grid thead th { color: var(--navy); background: #f5f8fc; }
+.timetable-grid thead th.timetable-today-column { color: #1558a7; background: #e5f1ff; box-shadow: inset 0 -3px #3484db; }
 .timetable-grid tbody th { width: 70px; color: var(--navy); background: #fbfdff; white-space: nowrap; }
 .timetable-grid td { height: 82px; background: #fff; }
+.timetable-grid td.timetable-today-column { background: #f2f8ff; }
+.timetable-grid td.timetable-cell.timetable-today-column { background: #eaf4ff; }
 .timetable-grid .timetable-cell strong, .timetable-time { display: block; }
 .timetable-grid .timetable-cell strong { color: var(--navy); }
 .timetable-time { margin-top: 5px; color: var(--muted); }

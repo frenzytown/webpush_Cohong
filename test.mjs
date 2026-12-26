@@ -66,8 +66,14 @@ assert.deepEqual(
     database: "student",
   },
 );
+assert.equal(configPool.options.ssl.rejectUnauthorized, true);
 await configClient.end();
 await configPool.end();
+const urlTlsPool = createPool({
+  DATABASE_URL: "postgres://user:pass@db.example/app?sslmode=require",
+});
+assert.equal(urlTlsPool.options.ssl.rejectUnauthorized, true);
+await urlTlsPool.end();
 assert.throws(
   () => createPool({ PGHOST: "aiven.example", PGPORT: "invalid" }),
   /PGPORT/,
@@ -193,6 +199,11 @@ assert.equal(
   ),
   false,
 );
+assert.equal(
+  (await legacySchemaDb.query("SELECT login_locked_until FROM users WHERE login='legacy-teacher'")).rows[0]
+    .login_locked_until,
+  null,
+);
 await legacySchemaDb.end();
 
 const pass = "test-password";
@@ -266,16 +277,34 @@ const env = {
   ...process.env,
   PORT: "0",
   ORIGIN: "https://sll.example",
+  OPENAI_API_KEY: "test-key",
+  OPENAI_ALLOW_IMAGE_UPLOAD: "false",
 };
 let server;
 
 try {
   server = await createApp(db, env);
-  await addTeacher(db, "t", "4A");
-  await addTeacher(db, "other", "Other teacher");
+  await addTeacher(db, "t", "4A", initialPass);
+  await addTeacher(db, "other", "Other teacher", initialPass);
   await new Promise((resolve) => server.listen(0, "0.0.0.0", resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
   assert.equal((await fetch(url)).status, 200);
+  const oversizedUnicodeBody = JSON.stringify({
+    action: "state",
+    padding: "😀".repeat(4_000_000),
+  });
+  assert.ok(Buffer.byteLength(oversizedUnicodeBody) > 15 * 1024 * 1024);
+  assert.ok(oversizedUnicodeBody.length < 14_500_000);
+  assert.equal(
+    (
+      await fetch(url + "/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: oversizedUnicodeBody,
+      })
+    ).status,
+    413,
+  );
   const guideResponse = await fetch(url + "/huong-dan-cai-dat");
   assert.equal(guideResponse.status, 200);
   assert.match(guideResponse.headers.get("content-type"), /text\/html/);
@@ -346,17 +375,17 @@ try {
   const b = client();
   const other = client();
   await t("state", {}, 401);
-  async function firstLogin(account, login) {
-    const result = await account("login", { login, pass: initialPass });
+  async function firstLogin(account, login, temporaryPass = initialPass) {
+    const result = await account("login", { login, pass: temporaryPass });
     assert.equal(result.mustChangePassword, true);
     await account("state", {}, 403);
     await account(
       "password",
-      { old: initialPass, pass: "changed-password", repeat: "mismatch" },
+      { old: temporaryPass, pass: "changed-password", repeat: "mismatch" },
       400,
     );
     await account("password", {
-      old: initialPass,
+      old: temporaryPass,
       pass: "changed-password",
       repeat: "changed-password",
     });
@@ -364,19 +393,48 @@ try {
   }
   await firstLogin(t, "t");
   await firstLogin(other, "other");
-  for (const login of ["a", "b"])
-    await t("student", { login, name: login });
-  await firstLogin(a, "a");
-  await firstLogin(b, "b");
+  await t("profile", { name: "Cô Hồng" });
+  assert.equal((await t("state")).name, "Cô Hồng");
+  await t("recognize", { file: "data:image/png;base64,YQ==" }, 503);
+  const familyInitialPasswords = new Map();
+  for (const login of ["0912345670", "0912345671"]) {
+    const result = await t("student", { login, name: login });
+    assert.match(result.initialPassword, /^[A-Za-z0-9_-]{32}$/);
+    familyInitialPasswords.set(login, result.initialPassword);
+  }
+  const teacherDirectoryState = await t("state");
+  const expectedTeacherDirectory = (
+    await db.query(
+      "SELECT id,account_type FROM users WHERE class_id=$1 AND account_type='family' ORDER BY id",
+      [teacherDirectoryState.owner],
+    )
+  ).rows;
+  assert.deepEqual(
+    teacherDirectoryState.accountDirectory
+      .map(({ id, account_type }) => ({ id, account_type }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+    expectedTeacherDirectory,
+  );
+  assert.ok(teacherDirectoryState.accountDirectory.every(({ account_type }) => account_type === "family"));
+  assert.ok(teacherDirectoryState.accountDirectory.every((entry) => !("phone" in entry) && !("email" in entry)));
+  await firstLogin(a, "0912345670", familyInitialPasswords.get("0912345670"));
+  await firstLogin(b, "0912345671", familyInitialPasswords.get("0912345671"));
   let familyProfileState = await a("state");
   assert.equal(familyProfileState.phone, null);
-  await a("profile", { phone: "0901234567", email: "family@example.com" });
+  await a("profile", {
+    name: "Nguyễn Thị An",
+    phone: "0901234567",
+    email: "family@example.com",
+  });
   familyProfileState = await a("state");
   assert.equal(familyProfileState.phone, "0901234567");
   assert.equal(familyProfileState.email, "family@example.com");
-  const target = (await t("state")).students.find((student) => student.login === "a").id;
+  assert.equal(familyProfileState.name, "0912345670");
+  assert.equal(familyProfileState.parentName, "Nguyễn Thị An");
+  await a("profile", { name: "   " }, 400);
+  const target = (await t("state")).students.find((student) => student.login === "0912345670").id;
   assert.equal((await t("state")).students.find((student) => student.id === target).email, "family@example.com");
-  assert.equal((await a("state")).parentName, null);
+  assert.equal((await a("state")).parentName, "Nguyễn Thị An");
   await a("parentName", { name: "Nguyễn Thị An" });
   assert.equal((await a("state")).parentName, "Nguyễn Thị An");
   assert.equal((await b("state")).parentName, null);
@@ -384,8 +442,17 @@ try {
   await a("parentName", { name: "   " }, 400);
   await t("parentName", { name: "Không được phép" }, 403);
   await a("studentVisibility", { id: target, hidden: true }, 403);
-  await other("student", { login: "foreign", name: "Lớp khác", pass });
+  await other("student", { login: "0912345681", name: "Lớp khác", pass });
   const foreign = (await other("state")).students[0].id;
+  await other("student", { login: "0908765432", name: "Học sinh thêm thủ công" });
+  assert.equal(
+    (await db.query("SELECT id FROM users WHERE login='0908765432'")).rowCount,
+    1,
+  );
+  await other("student", { login: "+84 908 765 432", name: "Trùng số thủ công" }, 409);
+  await other("student", { login: "khong-phai-so-dien-thoai", name: "Số không hợp lệ" }, 400);
+  await db.query("UPDATE users SET phone=$1 WHERE id=$2", ["+84 912 345 679", foreign]);
+  await other("student", { login: "0912345679", name: "Trùng số liên hệ" }, 409);
   await t("studentVisibility", { id: foreign, hidden: true }, 403);
   await t("studentVisibility", { id: target, hidden: true });
   assert.equal((await t("state")).students.find((student) => student.id === target).hidden, true);
@@ -547,11 +614,38 @@ try {
     text: "Họ tên\tSố điện thoại\nLan\t0912345678",
   });
   assert.equal(imported.accounts.length, 1);
-  assert.equal(imported.accounts[0], `Lan · 0912345678 · ${initialPass}`);
-  await t("import", { classId: secondClass, text: "Minh\tinvalid" }, 400);
-  assert.equal((await t("state", { classId: secondClass })).students.length, 1);
+  const importedPassword = imported.accounts[0].split(" · ")[2];
+  assert.match(importedPassword, /^[A-Za-z0-9_-]{32}$/);
+  assert.notEqual(importedPassword, initialPass);
+  const importedWithDuplicates = await t("import", {
+    classId: secondClass,
+    text: [
+      "Tên\tSố điện thoại",
+      "Số đã đăng nhập\t+84 912 345 678",
+      "Số trong hồ sơ\t0912345679",
+      "Học sinh mới\t0912345680",
+      "Lặp trong file\t912345680",
+    ].join("\n"),
+  });
+  assert.equal(importedWithDuplicates.accounts.length, 1);
+  assert.match(importedWithDuplicates.accounts[0], /^Học sinh mới · 0912345680 · [A-Za-z0-9_-]{32}$/);
+  assert.notEqual(importedWithDuplicates.accounts[0].split(" · ")[2], importedPassword);
+  assert.equal(importedWithDuplicates.skipped, 3);
+  await t(
+    "import",
+    { classId: secondClass, text: "Minh hợp lệ\t0912345682\nMinh lỗi\tinvalid" },
+    400,
+  );
+  assert.deepEqual(
+    (
+      await db.query("SELECT login FROM users WHERE class_id=$1 ORDER BY login", [secondClass])
+    ).rows.map((student) => student.login),
+    ["0912345678", "0912345680"],
+  );
 
-  const secondStudent = (await t("state", { classId: secondClass })).students[0].id;
+  const secondStudent = (await t("state", { classId: secondClass })).students.find(
+    (student) => student.login === "0912345678",
+  ).id;
   await t("publish", {
     classId: secondClass,
     kind: "Thông báo",
@@ -725,7 +819,7 @@ try {
   await t("archiveClass", { id: secondClass });
   const archivedState = await t("state", { classId: secondClass });
   assert.equal(archivedState.archived, true);
-  assert.equal(archivedState.students.length, 1);
+  assert.equal(archivedState.students.length, 2);
   assert.equal(archivedState.posts.length, 8);
   await t("student", { classId: secondClass, login: "blocked", name: "Blocked", pass }, 403);
   await t("publish", {
@@ -736,7 +830,7 @@ try {
     body: "Không thể đăng trong lớp lưu trữ",
   }, 403);
   const family = client();
-  await firstLogin(family, "0912345678");
+  await firstLogin(family, "0912345678", importedPassword);
   const familyState = await family("state");
   assert.equal(familyState.archived, true);
   assert.ok(familyState.posts.some((entry) => entry.body === "Nằm trong hai tuần"));
@@ -806,7 +900,7 @@ try {
   await t("reset", { id: target, pass: "12345", repeat: "12345" }, 400);
   await t("reset", { id: target, pass: "123456", repeat: "123456" });
   await a("state", {}, 401);
-  assert.equal((await a("login", { login: "a", pass: "123456" })).mustChangePassword, true);
+  assert.equal((await a("login", { login: "0912345670", pass: "123456" })).mustChangePassword, true);
   await a("state", {}, 403);
   await a("password", {
     old: "123456",
@@ -818,14 +912,14 @@ try {
     pass: "654321",
     repeat: "654321",
   });
-  assert.equal((await a("login", { login: "a", pass: "654321" })).mustChangePassword, false);
+  assert.equal((await a("login", { login: "0912345670", pass: "654321" })).mustChangePassword, false);
   await t("logout");
   await t("state", {}, 401);
   const teacherAgain = client();
   await teacherAgain("login", { login: "t", pass: "changed-password" });
   const batchStudents = (await teacherAgain("state")).students;
   const batchStudentIds = batchStudents
-    .filter((student) => ["a", "b"].includes(student.login))
+    .filter((student) => ["0912345670", "0912345671"].includes(student.login))
     .map((student) => student.id);
   assert.equal(batchStudentIds.length, 2);
   await other(
@@ -835,28 +929,23 @@ try {
   );
   await teacherAgain(
     "studentsReset",
-    { ids: batchStudentIds, pass: "batch-pass", repeat: "mismatch" },
-    400,
-  );
-  await teacherAgain(
-    "studentsReset",
-    { ids: [...batchStudentIds, foreign], pass: "batch-pass", repeat: "batch-pass" },
+    { ids: [...batchStudentIds, foreign] },
     404,
   );
   const verifyNoPartialReset = client();
   assert.equal(
-    (await verifyNoPartialReset("login", { login: "a", pass: "654321" })).mustChangePassword,
+    (await verifyNoPartialReset("login", { login: "0912345670", pass: "654321" })).mustChangePassword,
     false,
   );
-  await teacherAgain("studentsReset", {
-    ids: batchStudentIds,
-    pass: "batch-pass",
-    repeat: "batch-pass",
-  });
-  for (const login of ["a", "b"]) {
+  const resetResult = await teacherAgain("studentsReset", { ids: batchStudentIds });
+  assert.equal(resetResult.accounts.length, 2);
+  assert.notEqual(resetResult.accounts[0].password, resetResult.accounts[1].password);
+  assert.ok(resetResult.accounts.every(({ password }) => /^[A-Za-z0-9_-]{32}$/.test(password)));
+  for (const login of ["0912345670", "0912345671"]) {
     const account = client();
+    const resetPassword = resetResult.accounts.find((entry) => entry.login === login).password;
     assert.equal(
-      (await account("login", { login, pass: "batch-pass" })).mustChangePassword,
+      (await account("login", { login, pass: resetPassword })).mustChangePassword,
       true,
     );
     await account("state", {}, 403);
@@ -873,26 +962,77 @@ try {
   assert.ok(recentTeacherState.posts.some((entry) => entry.body === "recent-10"));
   assert.ok(!recentTeacherState.posts.some((entry) => entry.body === "recent-0"));
 
-  await addAdmin(db, "admin", "Quản trị");
+  await addAdmin(db, "admin", "Quản trị", initialPass);
   await addTeacher(db, "lock-test", "Tài khoản kiểm thử khóa", "lock-secret");
   const admin = client();
   await firstLogin(admin, "admin");
   const adminState = await admin("state");
+  assert.ok(adminState.accountDirectory.some((entry) => entry.login === "admin" && entry.account_type === "admin"));
+  const expectedAdminDirectory = (
+    await db.query("SELECT id,account_type FROM users WHERE login IS NOT NULL ORDER BY id")
+  ).rows;
+  assert.deepEqual(
+    adminState.accountDirectory
+      .map(({ id, account_type }) => ({ id, account_type }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+    expectedAdminDirectory,
+  );
+  assert.ok(adminState.accountDirectory.every((entry) => !("phone" in entry) && !("email" in entry)));
   const lockUser = adminState.adminUsers.find((entry) => entry.login === "lock-test");
   assert.ok(lockUser);
   assert.equal("hash" in lockUser, false);
   const lockedAccount = client();
-  for (let count = 0; count < 5; count++)
+  const firstLoginFailure = await lockedAccount(
+    "login",
+    { login: "lock-test", pass: "incorrect" },
+    401,
+  );
+  for (let count = 1; count < 5; count++)
     await lockedAccount("login", { login: "lock-test", pass: "incorrect" }, 401);
-  await lockedAccount("login", { login: "lock-test", pass: "incorrect" }, 423);
-  await lockedAccount("login", { login: "lock-test", pass: "lock-secret" }, 423);
-  await admin("adminUserLock", { id: lockUser.id, locked: false });
+  const lockResponse = await lockedAccount(
+    "login",
+    { login: "lock-test", pass: "incorrect" },
+    401,
+  );
+  assert.equal(lockResponse.error, firstLoginFailure.error);
+  const temporaryLockedResponse = await lockedAccount(
+    "login",
+    { login: "lock-test", pass: "lock-secret" },
+    401,
+  );
+  assert.equal(temporaryLockedResponse.error, firstLoginFailure.error);
+  const unknownAccountResponse = await lockedAccount(
+    "login",
+    { login: "missing-account", pass: "incorrect" },
+    401,
+  );
+  assert.equal(unknownAccountResponse.error, firstLoginFailure.error);
+  await db.query("UPDATE users SET login_locked_until=$1 WHERE id=$2", [
+    new Date(Date.now() - 1000),
+    lockUser.id,
+  ]);
   assert.equal(
     (await lockedAccount("login", { login: "lock-test", pass: "lock-secret" })).mustChangePassword,
     true,
   );
+  const secondLockUserSession = client();
+  await secondLockUserSession("login", { login: "lock-test", pass: "lock-secret" });
+  assert.equal(
+    (await admin("adminUserKick", { id: lockUser.id })).revoked,
+    2,
+  );
+  await lockedAccount("state", {}, 401);
+  await secondLockUserSession("state", {}, 401);
+  await admin("adminUserKick", { id: adminState.userId }, 400);
+  await teacherAgain("adminUserKick", { id: lockUser.id }, 403);
+  const loggedBackIn = client();
+  assert.equal(
+    (await loggedBackIn("login", { login: "lock-test", pass: "lock-secret" })).mustChangePassword,
+    true,
+  );
   await admin("adminUserLock", { id: lockUser.id, locked: true });
-  await lockedAccount("login", { login: "lock-test", pass: "lock-secret" }, 423);
+  await loggedBackIn("state", {}, 401);
+  await lockedAccount("login", { login: "lock-test", pass: "lock-secret" }, 401);
   await admin("adminResetUserPassword", {
     id: lockUser.id,
     pass: "new-lock-secret",
@@ -910,7 +1050,8 @@ try {
     ),
   });
   const newTeacher = await admin("createTeacher", { login: "created-teacher", name: "Giáo viên mới" });
-  assert.equal(newTeacher.defaultPassword, initialPass);
+  assert.match(newTeacher.initialPassword, /^[A-Za-z0-9_-]{32}$/);
+  assert.notEqual(newTeacher.initialPassword, initialPass);
   assert.equal(
     (await db.query("SELECT account_type,must_change_password FROM users WHERE login='created-teacher'")).rows[0].account_type,
     "teacher",
@@ -940,13 +1081,29 @@ try {
     phone: "0907654321",
     email: "committee@example.com",
   });
-  assert.equal(newCommittee.defaultPassword, initialPass);
+  assert.match(newCommittee.initialPassword, /^[A-Za-z0-9_-]{32}$/);
+  assert.notEqual(newCommittee.initialPassword, newTeacher.initialPassword);
   const committee = client();
-  await firstLogin(committee, "committee");
+  await firstLogin(committee, "committee", newCommittee.initialPassword);
   const committeeState = await committee("state");
   assert.equal(committeeState.role, "committee");
   assert.equal(committeeState.canViewStudents, false);
   assert.equal(committeeState.students.length, 0);
+  const expectedCommitteeDirectory = (
+    await db.query(
+      "SELECT users.id,users.account_type FROM users WHERE users.login IS NOT NULL AND users.account_type<>'family' AND (users.class_id=$1 OR users.id=(SELECT teacher FROM classes WHERE id=$1)) ORDER BY users.id",
+      [committeeState.owner],
+    )
+  ).rows;
+  assert.deepEqual(
+    committeeState.accountDirectory
+      .map(({ id, account_type }) => ({ id, account_type }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+    expectedCommitteeDirectory,
+  );
+  assert.ok(committeeState.accountDirectory.every(({ account_type }) => account_type !== "family"));
+  assert.ok(committeeState.accountDirectory.some(({ login, account_type }) => login === "committee" && account_type === "committee"));
+  assert.ok(committeeState.accountDirectory.every((entry) => !("phone" in entry) && !("email" in entry)));
   await committee("publish", {
     kind: "Thông báo",
     day: testDay,

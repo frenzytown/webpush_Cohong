@@ -51,10 +51,16 @@ export function createPool(env = process.env) {
     url.searchParams.set("uselibpqcompat", "true");
     connectionString = url.toString();
   }
-  const ssl = env.PGSSLROOTCERT
-    ? { ca: readFileSync(env.PGSSLROOTCERT, "utf8"), rejectUnauthorized: true }
-    : env.PGSSLMODE === "require"
-      ? { rejectUnauthorized: false }
+  const sslMode =
+    env.PGSSLMODE ||
+    (connectionString && new URL(connectionString).searchParams.get("sslmode"));
+  const rootCert =
+    env.PGSSLROOTCERT ||
+    (connectionString && new URL(connectionString).searchParams.get("sslrootcert"));
+  const ssl = rootCert
+    ? { ca: readFileSync(rootCert, "utf8"), rejectUnauthorized: true }
+    : ["require", "verify-ca", "verify-full"].includes(sslMode)
+      ? { rejectUnauthorized: true }
       : undefined;
   const pool = new Pool({
     ...(connectionString ? { connectionString } : {}),
@@ -350,12 +356,14 @@ export async function initializeDatabase(db, options = {}) {
       hash TEXT,
       must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
       failed_login_attempts INTEGER NOT NULL DEFAULT 0,
-      account_locked BOOLEAN NOT NULL DEFAULT FALSE
+      account_locked BOOLEAN NOT NULL DEFAULT FALSE,
+      login_locked_until TIMESTAMPTZ
     );
     ALTER TABLE users ADD COLUMN IF NOT EXISTS parent_name TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS login_locked_until TIMESTAMPTZ;
     ALTER TABLE users DROP COLUMN IF EXISTS group_name;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;

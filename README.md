@@ -6,7 +6,7 @@
 
 1. Cài dependencies bằng `npm ci`.
 2. Cấu hình `DATABASE_URL` trỏ tới PostgreSQL rồi chạy `npm start`; máy chủ lắng nghe trên `0.0.0.0` và cổng `PORT` (mặc định `3000`).
-3. Tạo quản trị viên đầu tiên bằng `bash admin.sh` và tài khoản giáo viên bằng `bash teacher.sh`; cả hai lệnh dùng kết nối database trong môi trường hiện tại. Mật khẩu ban đầu là `123456aA@` và tài khoản phải đổi ở lần đăng nhập đầu tiên. Quản trị viên có thể tạo giáo viên và tài khoản ban phụ huynh trong mục **Tài khoản**; tài khoản gia đình được tạo từ danh sách học sinh.
+3. Tạo quản trị viên đầu tiên bằng `bash admin.sh` và tài khoản giáo viên bằng `bash teacher.sh`; cả hai lệnh dùng kết nối database trong môi trường hiện tại. Mỗi tài khoản nhận một mật khẩu tạm ngẫu nhiên, chỉ hiển thị một lần, và phải đổi ở lần đăng nhập đầu tiên. Quản trị viên có thể tạo giáo viên và tài khoản ban phụ huynh trong mục **Tài khoản**; tài khoản gia đình được tạo từ danh sách học sinh.
 
 Giáo viên có thể ẩn học sinh khỏi danh sách đang hoạt động rồi lọc danh sách **Đã ẩn** để hiện lại; thao tác này không xóa tài khoản, bài đăng hay lịch sử. Phụ huynh đăng nhập có thể tự cập nhật tên hiển thị và thông tin liên hệ tùy chọn trong mục **Tài khoản**; quản trị viên xem được liên hệ, còn giáo viên lớp xem được khi vai trò được cấp quyền **Xem liên hệ gia đình trong lớp**.
 
@@ -16,9 +16,9 @@ Thời khóa biểu được sửa trong popup, chỉ chọn môn đã đăng k�
 
 Các loại tài khoản là **Giáo viên**, **Quản trị**, **Học sinh/Phụ huynh** và **Ban phụ huynh**. Quản trị có toàn quyền; trong **Tài khoản**, quản trị cấu hình quyền theo từng loại tài khoản bằng các quyền chức năng. Ban phụ huynh được gán vào một lớp và mặc định có thể xem lịch/thông báo, tạo thông báo chung; chỉ bật thêm quyền khi cần. Không cấp quyền xem/sửa dữ liệu học sinh nếu không cần thiết.
 
-Đăng nhập sai mật khẩu 5 lần sẽ khóa tài khoản cho đến khi quản trị viên mở khóa hoặc đặt lại mật khẩu. Trong **Tài khoản → Quản lý người dùng**, quản trị có thể tìm tài khoản, khóa/mở khóa và đặt mật khẩu mới; tài khoản được đặt lại phải đổi mật khẩu khi đăng nhập tiếp theo. Khi API trả lỗi 403, giao diện hiển thị thêm nút **Đăng xuất**.
+Đăng nhập sai 6 lần liên tiếp sẽ tạm khóa tài khoản 15 phút; đăng nhập đúng hoặc hết thời gian khóa sẽ xóa bộ đếm. Để tránh dò tài khoản, tên đăng nhập sai, mật khẩu sai và tài khoản đang khóa đều trả thông báo chung. Quản trị viên vẫn có thể khóa thủ công tài khoản trong **Tài khoản → Quản lý người dùng**. Đặt lại mật khẩu cũng xóa khóa tạm và kết thúc các phiên hiện tại; tài khoản được đặt lại phải đổi mật khẩu khi đăng nhập tiếp theo. Tài khoản đã bị khóa vĩnh viễn bởi phiên bản cũ có thể cần quản trị viên mở khóa một lần. Khi API trả lỗi 403, giao diện hiển thị thêm nút **Đăng xuất**.
 
-Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Mật khẩu mặc định được dùng chung nên chỉ gửi riêng cho đúng người nhận; hãy đổi ngay lần đăng nhập đầu và tránh dùng lại mật khẩu này ở nơi khác. Không đưa dữ liệu học sinh vào repository.
+Không ghi `DATABASE_URL`, mật khẩu hoặc chứng chỉ vào Git. Mật khẩu tạm chỉ được hiển thị một lần sau khi tạo/cấp lại; hãy gửi qua kênh riêng và không tái sử dụng. Không đưa dữ liệu học sinh vào repository.
 
 ## Deploy Render (ứng dụng) + Aiven (database)
 
@@ -26,7 +26,7 @@ Render Free có thể host ứng dụng công khai; dữ liệu tiếp tục n�
 
 1. Xác nhận PostgreSQL Aiven đang hoạt động và database đích (dự kiến `student`) đã tồn tại. Ứng dụng tự tạo bảng nhưng không tự tạo database. Nếu mật khẩu Aiven từng bị chia sẻ qua chat, hãy đổi mật khẩu trước khi triển khai.
 2. Kết nối repository GitHub với Render, tạo **Web Service** từ nhánh `main`, chọn **Docker** và Dockerfile ở thư mục gốc. Dockerfile dùng Node.js 24, lắng nghe `PORT` (mặc định `3000`) và không đóng gói SQLite, `.env` hoặc chứng chỉ.
-3. Trong **Environment** của Render, đặt `DATABASE_URL` là connection string Aiven trỏ đúng database và đánh dấu secret. Nếu URL trỏ tới database khác, đặt biến `PGDATABASE` đúng tên database. Giữ TLS được cấu hình trong connection string (`sslmode=require`); không ghi URL hoặc mật khẩu vào Git/README/chat.
+3. Trong **Environment** của Render, đặt `DATABASE_URL` là connection string Aiven trỏ đúng database và đánh dấu secret. Nếu URL trỏ tới database khác, đặt biến `PGDATABASE` đúng tên database. Giữ TLS được cấu hình trong connection string (`sslmode=require`); ứng dụng xác minh chứng chỉ máy chủ mặc định. Nếu cần CA riêng, thêm CA tin cậy dưới dạng **Secret File** rồi đặt `PGSSLROOTCERT` thành đường dẫn tệp đó; không ghi URL, mật khẩu hoặc chứng chỉ vào Git/README/chat.
 4. Deploy để Render cấp domain HTTPS, sau đó đặt `ORIGIN` bằng origin chính xác đó, không có dấu `/` cuối, rồi redeploy/restart.
 5. Nếu Aiven có IP allowlist, lấy các dải outbound của service tại Render **Connect → Outbound** và cho phép các CIDR cần thiết trong Aiven. Render chia sẻ các dải outbound theo vùng; chỉ thêm dải phù hợp, không mở `0.0.0.0/0` chỉ để né lỗi kết nối.
 6. Trên máy an toàn có Node.js 24+, lấy connection string từ Aiven Console mà không lưu vào shell history, rồi chạy `bash teacher.sh` để tạo giáo viên mới trên đúng database.
@@ -42,4 +42,6 @@ Render Free có thể ngủ sau một khoảng không truy cập, khiến lượ
 
 Khi ứng dụng chạy trên HTTPS, nút “Chia sẻ để cài đặt” dùng URL hiện tại; người nhận có thể mở liên kết và thêm PWA từ trình duyệt. Tệp đính kèm được lưu trong PostgreSQL, không dựa vào filesystem của container.
 
-Phiên hết hạn sau 12 giờ. Tệp đính kèm chỉ được kiểm tra phần mở rộng và kích thước, chưa quét mã độc; giới hạn lưu lượng tại proxy và chỉ dùng dữ liệu giả khi thử nghiệm.
+Request API bị giới hạn tối đa 15 MiB theo số byte; tệp đính kèm riêng bị giới hạn 10 MiB. Phiên hết hạn sau 12 giờ. Tệp đính kèm chỉ được kiểm tra phần mở rộng và kích thước, chưa quét mã độc; giới hạn lưu lượng tại proxy và chỉ dùng dữ liệu giả khi thử nghiệm.
+
+OCR ảnh mặc định tắt, kể cả khi có `OPENAI_API_KEY`. Chỉ bật `OPENAI_ALLOW_IMAGE_UPLOAD=true` sau khi tổ chức đánh giá và cho phép chia sẻ ảnh; khi người dùng xác nhận OCR, nội dung ảnh được gửi tới OpenAI. Không gửi ảnh có dữ liệu cá nhân nếu chưa có căn cứ/đồng ý phù hợp.

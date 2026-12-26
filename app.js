@@ -267,16 +267,37 @@ function renderWelcome(data) {
   card.className = "welcome-card";
   const copy = el(card, "div", "");
   copy.className = "welcome-copy";
-  el(copy, "p", data.teacher ? "KHÔNG GIAN QUẢN LÝ LỚP" : "GÓC CỦA GIA ĐÌNH").className = "brand-kicker";
-  el(copy, "h2", data.teacher ? `Xin chào, ${data.room}` : `Xin chào ${data.parentName?.trim() ? `gia đình ${data.parentName.trim()} phụ huynh em` : 'em'} ${data.name}`);
+  const greetings = {
+    admin: {
+      kicker: "KHÔNG GIAN QUẢN TRỊ",
+      greeting: `Xin chào, ${data.name || "Quản trị viên"}`,
+      description: "Quản lý các lớp và phân quyền tài khoản trong hệ thống.",
+    },
+    teacher: {
+      kicker: "KHÔNG GIAN GIÁO VIÊN",
+      greeting: `Xin chào thầy/cô ${data.name || data.room}`,
+      description: "Chia sẻ thông tin mới nhất đến phụ huynh và học sinh.",
+    },
+    committee: {
+      kicker: "KẾT NỐI BAN PHỤ HUYNH",
+      greeting: `Xin chào, ${data.name || "Ban phụ huynh"}`,
+      description: `Cùng phối hợp với gia đình và nhà trường · ${data.room}`,
+    },
+    family: {
+      kicker: "GÓC CỦA GIA ĐÌNH",
+      greeting: data.parentName?.trim()
+        ? `Xin chào, gia đình ${data.parentName.trim()}`
+        : `Xin chào, phụ huynh em ${data.name}`,
+      description: `Lớp ${data.room} · Thông tin mới nhất từ giáo viên.`,
+    },
+  };
+  const welcome = greetings[data.role] || greetings.family;
+  el(copy, "p", welcome.kicker).className = "brand-kicker";
+  el(copy, "h2", welcome.greeting);
   el(
     copy,
     "p",
-    data.teacher
-      ? data.role === "admin"
-        ? "Quản lý các lớp và phân quyền tài khoản trong hệ thống."
-        : "Chia sẻ thông tin mới nhất đến phụ huynh/ học sinh"
-      : `Lớp ${data.room} · Thông tin mới nhất từ giáo viên.`,
+    welcome.description,
   );
   const stats = el(card, "div", "");
   stats.className = "stat-row";
@@ -448,9 +469,9 @@ function renderAdminAccounts(data) {
     async (values) => {
       const result = await api("createTeacher", values);
       await refresh();
-      setNotice(`Đã tạo giáo viên. Mật khẩu ban đầu: ${result.defaultPassword}. Yêu cầu đổi ngay lần đầu đăng nhập.`);
+      setNotice(`Đã tạo giáo viên. Mật khẩu tạm thời (chỉ hiển thị lần này): ${result.initialPassword}. Yêu cầu đổi ngay lần đầu đăng nhập.`);
     },
-    { description: "Tài khoản mới phải đổi mật khẩu ban đầu ở lần đăng nhập đầu tiên." },
+    { description: "Mật khẩu tạm được tạo riêng cho tài khoản và phải đổi ở lần đăng nhập đầu tiên." },
   );
   teachers.classList.add("admin-account-form");
   const classOptions = data.classes.map((room) => `<option value="${room.id}">${room.name.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char])}</option>`).join("");
@@ -465,7 +486,7 @@ function renderAdminAccounts(data) {
     async (values) => {
       const result = await api("createCommittee", { ...values, classId: values.classId });
       await refresh();
-      setNotice(`Đã tạo tài khoản ban phụ huynh. Mật khẩu ban đầu: ${result.defaultPassword}. Yêu cầu đổi ngay lần đầu đăng nhập.`);
+      setNotice(`Đã tạo tài khoản ban phụ huynh. Mật khẩu tạm thời (chỉ hiển thị lần này): ${result.initialPassword}. Yêu cầu đổi ngay lần đầu đăng nhập.`);
     },
     { description: "Tài khoản chỉ thuộc lớp đã chọn; quyền ban phụ huynh được cấu hình ở mục quyền theo loại tài khoản." },
   );
@@ -480,7 +501,7 @@ function renderAdminUsers(data) {
   const card = el(panel, "section", "");
   card.className = "card admin-users";
   el(card, "h2", "Quản lý người dùng");
-  el(card, "p", "Xem trạng thái tài khoản, khóa/mở khóa hoặc đặt mật khẩu mới. Người dùng sẽ phải đổi mật khẩu sau khi được đặt lại.").className = "help";
+  el(card, "p", "Xem trạng thái tài khoản, buộc đăng xuất khỏi mọi thiết bị, khóa/mở khóa hoặc đặt mật khẩu mới. Đăng xuất từ xa không khóa tài khoản.").className = "help";
   const search = el(card, "input", "");
   search.type = "search";
   search.placeholder = "Tìm theo tên, tên đăng nhập hoặc lớp";
@@ -513,6 +534,14 @@ function renderAdminUsers(data) {
         await api("adminUserLock", { id: user.id, locked: !user.account_locked });
         await refresh();
         setNotice(user.account_locked ? "Đã mở khóa tài khoản." : "Đã khóa tài khoản và kết thúc các phiên đang đăng nhập.");
+      }, false, "subtle");
+      button(actions, "Đăng xuất khỏi mọi thiết bị", async () => {
+        if (!window.confirm(`Buộc ${user.name || user.login} đăng xuất khỏi tất cả thiết bị đang đăng nhập? Tài khoản không bị khóa.`)) return;
+        const result = await api("adminUserKick", { id: user.id });
+        await refresh();
+        setNotice(result.revoked
+          ? `Đã kết thúc ${result.revoked} phiên đăng nhập. Tài khoản vẫn hoạt động.`
+          : "Tài khoản không có phiên đăng nhập đang hoạt động.");
       }, false, "subtle");
       button(actions, "Đặt lại mật khẩu", async () => {
         const pass = window.prompt("Nhập mật khẩu mới (ít nhất 6 ký tự):");
@@ -558,7 +587,36 @@ function renderPasswordForm(required = false) {
   );
 }
 
+function renderAccountDirectory(data) {
+  if (!(["teacher", "committee"].includes(data.role))) return;
+  const card = el(panel, "section", "");
+  card.className = "card admin-users";
+  el(card, "h2", data.role === "teacher" ? "Danh sách học sinh" : "Tài khoản khác học sinh");
+  el(
+    card,
+    "p",
+    data.role === "teacher"
+      ? "Danh sách học sinh/phụ huynh trong lớp đang chọn."
+      : "Danh sách giáo viên và ban phụ huynh được gắn với lớp này.",
+  ).className = "help";
+  const list = el(card, "div", "");
+  list.className = "admin-user-list";
+  if (!data.accountDirectory?.length) {
+    el(list, "p", "Chưa có tài khoản trong danh sách.").className = "help";
+    return;
+  }
+  for (const account of data.accountDirectory) {
+    const row = el(list, "section", "");
+    row.className = "admin-user-row";
+    const detail = el(row, "div", "");
+    el(detail, "strong", `${account.name || "Chưa có tên"} · ${account.login}`);
+    const className = account.class_name ? ` · Lớp ${account.class_name}` : "";
+    el(detail, "p", `${roleNames[account.account_type] || "Tài khoản"}${className}`).className = "help";
+  }
+}
+
 async function renderAccount(data) {
+  renderAccountDirectory(data);
   if (data.canManageClassSettings) {
     if (!data.archived) {
       const roomForm = form(
@@ -597,19 +655,10 @@ async function renderAccount(data) {
     }
     renderClassManagement(data);
   }
-  if (data.role === "family") {
-    const parentForm = form(
-      "Thông tin phụ huynh",
-      '<label>Tên phụ huynh hoặc người giám hộ<input name="name" required maxlength="100" autocomplete="name"></label>',
-      "Lưu tên phụ huynh",
-      (values) => change("parentName", values),
-      { description: "Tên này hiển thị trong lời chào của gia đình và có thể tự cập nhật sau khi đăng nhập." },
-    );
-    parentForm.elements.name.value = data.parentName || "";
-  }
   const contactForm = form(
     "Thông tin liên hệ của tôi",
-    '<label>Số điện thoại (không bắt buộc)<input name="phone" type="tel" maxlength="30" autocomplete="tel"></label>' +
+    `<label>${data.role === "family" ? "Tên phụ huynh hoặc người giám hộ" : "Tên hiển thị"}<input name="name" required maxlength="100" autocomplete="name"></label>` +
+      '<label>Số điện thoại (không bắt buộc)<input name="phone" type="tel" maxlength="30" autocomplete="tel"></label>' +
       '<label>Email (không bắt buộc)<input name="email" type="email" maxlength="254" autocomplete="email"></label>',
     "Lưu thông tin liên hệ",
     async (values) => {
@@ -617,8 +666,11 @@ async function renderAccount(data) {
       await refresh();
       setNotice("Đã cập nhật thông tin liên hệ.");
     },
-    { description: "Chỉ bạn và quản trị xem được; giáo viên phụ trách lớp cũng được xem khi được cấp quyền phù hợp." },
+    { description: data.role === "family"
+      ? "Tên này dùng trong lời chào của gia đình; thông tin liên hệ chỉ bạn và quản trị xem được, giáo viên phụ trách xem được khi có quyền phù hợp."
+      : "Bạn có thể cập nhật tên hiển thị và thông tin liên hệ. Số điện thoại/email chỉ bạn và quản trị xem được; giáo viên phụ trách lớp xem được khi có quyền phù hợp." },
   );
+  contactForm.elements.name.value = data.role === "family" ? data.parentName || "" : data.name || "";
   contactForm.elements.phone.value = data.phone || "";
   contactForm.elements.email.value = data.email || "";
   if (data.role === "admin") {
@@ -711,6 +763,7 @@ async function installApp() {
 
 function renderTimetable(data) {
   const weekdays = ["", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ nhật"];
+  const today = new Date().getDay() || 7;
   const card = el(panel, "section", "");
   card.className = "card class-management";
   el(card, "h2", "Thời khóa biểu");
@@ -780,9 +833,11 @@ function renderTimetable(data) {
   const headerRow = el(head, "tr", "");
   const periodHeader = el(headerRow, "th", "Tiết");
   periodHeader.scope = "col";
-  for (const day of weekdays.slice(1)) {
-    const th = el(headerRow, "th", day);
+  for (let weekday = 1; weekday <= 7; weekday++) {
+    const isToday = weekday === today;
+    const th = el(headerRow, "th", isToday ? `${weekdays[weekday]} · Hôm nay` : weekdays[weekday]);
     th.scope = "col";
+    if (isToday) th.classList.add("timetable-today-column");
   }
   const body = el(table, "tbody", "");
   for (let period = 1; period <= maxPeriod; period++) {
@@ -791,6 +846,7 @@ function renderTimetable(data) {
     th.scope = "row";
     for (let weekday = 1; weekday <= 7; weekday++) {
       const cell = el(row, "td", "");
+      if (weekday === today) cell.classList.add("timetable-today-column");
       const entry = entries.get(`${weekday}:${period}`);
       if (!entry) {
         cell.textContent = "—";
@@ -877,17 +933,17 @@ function renderStudents(data) {
   form(
     "Thêm học sinh và tài khoản gia đình",
     '<label>Họ tên học sinh<input name="name" required maxlength="100" placeholder="Nguyễn Minh An"></label>' +
-      '<label>Số điện thoại hoặc tên đăng nhập<input name="login" required maxlength="50" autocomplete="off" placeholder="Số điện thoại của phụ huynh"></label>' +
+      '<label>Số điện thoại phụ huynh<input name="login" required maxlength="20" autocomplete="tel" inputmode="tel" placeholder="0912345678"></label>' +
       '',
     "Thêm học sinh",
     (values) => change("student", values),
-    { description: "Mật khẩu ban đầu là 123456aA@; phụ huynh phải đổi mật khẩu ngay lần đầu đăng nhập. Hãy gửi thông tin đăng nhập qua kênh riêng." },
+    { description: "Số điện thoại phải chưa được dùng trong hệ thống. Mật khẩu tạm được tạo riêng; phụ huynh phải đổi ngay lần đầu đăng nhập. Hãy gửi thông tin đăng nhập qua kênh riêng." },
   );
   const importForm = form(
     "Nhập danh sách học sinh",
     '<label>Dán bảng tên và số điện thoại<textarea name="text" rows="5" placeholder="Họ tên\tSố điện thoại\nNguyễn Minh An\t0912345678"></textarea></label>' +
       '<label>Hoặc chọn bảng tính Excel (.xlsx)<input type="file" name="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>' +
-      '<p class="file-note">Tệp tối đa 1 MB. Bảng cần có cột họ tên và số điện thoại; có thể dán trực tiếp từ Excel. Tài khoản mới dùng mật khẩu ban đầu 123456aA@ và phải đổi ngay lần đầu đăng nhập.</p>',
+      '<p class="file-note">Tệp tối đa 1 MB. Bảng cần có cột họ tên và số điện thoại; có thể dán trực tiếp từ Excel. Mỗi tài khoản nhận mật khẩu tạm riêng và phải đổi ngay lần đầu đăng nhập.</p>',
     "Nhập và tạo tài khoản",
     async () => {
       const text = importForm.elements.text.value.trim();
@@ -903,9 +959,11 @@ function renderStudents(data) {
       const result = await api("import", fields);
       recentAccounts = result.accounts;
       await refresh();
-      setNotice(`Đã tạo ${result.accounts.length} tài khoản học sinh thành công.`);
+      setNotice(
+        `Đã tạo ${result.accounts.length} tài khoản học sinh thành công.${result.skipped ? ` Bỏ qua ${result.skipped} số điện thoại đã tồn tại hoặc lặp trong danh sách.` : ""}`,
+      );
     },
-    { description: "Mỗi lần nhập tối đa 60 học sinh. Số điện thoại 9 hoặc 10 chữ số được dùng làm tên đăng nhập." },
+    { description: "Mỗi lần nhập tối đa 60 học sinh. Số điện thoại 9 hoặc 10 chữ số được dùng làm tên đăng nhập; số đã có trong hệ thống hoặc lặp trong tệp sẽ được bỏ qua. Mỗi tài khoản nhận mật khẩu tạm riêng." },
   );
   if (recentAccounts.length) renderImportResults(recentAccounts);
   const heading = el(panel, "section", "");
@@ -949,24 +1007,11 @@ function renderStudents(data) {
     const ids = [...selectedIds];
     await change("studentsVisibility", { ids, hidden: false });
   }, false, "subtle");
-  const resetSelected = button(bulkActions, "Cấp lại mật khẩu đã chọn", () => {
+  const resetSelected = button(bulkActions, "Cấp lại mật khẩu đã chọn", async () => {
     const ids = [...selectedIds];
     if (!ids.length) return;
-    const resetForm = form(
-      `Cấp lại mật khẩu cho ${ids.length} tài khoản`,
-      '<label>Mật khẩu tạm mới<input name="pass" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>' +
-        '<label>Nhập lại mật khẩu tạm<input name="repeat" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>',
-      "Cấp lại mật khẩu",
-      async ({ pass, repeat }) => {
-        if (!confirm(`Cấp cùng một mật khẩu tạm cho ${ids.length} tài khoản đã chọn? Các phụ huynh sẽ phải đổi mật khẩu khi đăng nhập lần đầu.`)) return;
-        await change("studentsReset", { ids, pass, repeat });
-      },
-      {
-        description: "Mật khẩu tạm này áp dụng cho tất cả tài khoản đã chọn; hãy gửi riêng cho từng gia đình. Mỗi phụ huynh phải đổi mật khẩu khi đăng nhập lần đầu.",
-      },
-    );
-    resetForm.scrollIntoView({ behavior: "smooth", block: "center" });
-    resetForm.elements.pass.focus();
+    if (!confirm(`Tạo mật khẩu tạm riêng cho ${ids.length} tài khoản đã chọn? Mỗi phụ huynh phải đổi mật khẩu khi đăng nhập lần đầu.`)) return;
+    await change("studentsReset", { ids });
   });
   const updateBulkControls = (visibleStudents) => {
     const selected = data.students.filter((student) => selectedIds.has(student.id));
@@ -1062,7 +1107,7 @@ function renderImportResults(accounts) {
   const card = el(panel, "section", "");
   card.className = "card credentials-card";
   el(card, "h2", "Tài khoản đã tạo");
-  el(card, "p", "Hãy lưu hoặc sao chép thông tin này ngay và gửi riêng cho từng gia đình. Mật khẩu ban đầu là 123456aA@; mỗi phụ huynh phải đổi mật khẩu khi đăng nhập lần đầu.").className = "help";
+  el(card, "p", "Hãy lưu hoặc sao chép thông tin này ngay và gửi riêng cho từng gia đình. Mỗi tài khoản có mật khẩu tạm riêng và phải đổi mật khẩu khi đăng nhập lần đầu.").className = "help";
   const area = el(card, "textarea", accounts.join("\n"));
   area.readOnly = true;
   area.setAttribute("aria-label", "Danh sách tài khoản và mật khẩu tạm");
@@ -1191,13 +1236,14 @@ function renderPublishForm(data) {
       const image = file && ["image/png", "image/jpeg"].includes(file.type);
       ocrButton.disabled = !image;
       status.textContent = image
-        ? "Ảnh đã sẵn sàng để nhận dạng."
+        ? "Ảnh đã sẵn sàng. Khi xác nhận nhận dạng, ảnh sẽ được gửi tới OpenAI để xử lý."
         : "Chọn tệp PNG hoặc JPG để bật nhận dạng.";
     });
     ocrButton.addEventListener("click", run(async () => {
       const file = publishForm.elements.attachment.files[0];
       if (!file || !["image/png", "image/jpeg"].includes(file.type))
         throw Error("Hãy chọn ảnh PNG hoặc JPG trước.");
+      if (!confirm("Ảnh sẽ được tải lên dịch vụ OpenAI để nhận dạng chữ. Chỉ tiếp tục nếu bạn được phép chia sẻ ảnh này.")) return;
       ocrButton.disabled = true;
       status.textContent = "Đang đọc chữ trong ảnh…";
       try {
@@ -1312,12 +1358,16 @@ function renderPostCard(parent, post, data) {
 }
 
 async function change(action, data) {
-  await api(action, data);
+  const result = await api(action, data);
+  if (action === "studentsReset")
+    recentAccounts = result.accounts.map(({ login, password }) => `${login} · ${password}`);
   await refresh();
-  if (action === "studentsVisibility") {
+  if (action === "student") {
+    setNotice(`Đã thêm học sinh. Mật khẩu tạm thời (chỉ hiển thị lần này): ${result.initialPassword}. Phụ huynh phải đổi ngay lần đầu đăng nhập.`);
+  } else if (action === "studentsVisibility") {
     setNotice(`Đã ${data.hidden ? "ẩn" : "hiện lại"} ${data.ids.length} học sinh thành công.`);
   } else if (action === "studentsReset") {
-    setNotice(`Đã cấp lại mật khẩu cho ${data.ids.length} tài khoản. Hãy gửi mật khẩu tạm riêng cho từng gia đình.`);
+    setNotice(`Đã cấp mật khẩu tạm riêng cho ${result.accounts.length} tài khoản. Hãy lưu thông tin trong danh sách bên dưới và gửi riêng cho từng gia đình.`);
   } else {
     setNotice("Thao tác đã hoàn tất thành công.");
   }
