@@ -265,6 +265,10 @@ async function migrateIdsToUuid(db, { skipUuidForeignKeys = false } = {}) {
       }
     }
 
+    for (const [table, column] of activeReferences)
+      await client.query(
+        `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_${column}_fkey`,
+      );
     for (const table of idTables)
       await client.query(`ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_pkey`);
     await client.query("ALTER TABLE reads DROP CONSTRAINT IF EXISTS reads_pkey");
@@ -272,10 +276,6 @@ async function migrateIdsToUuid(db, { skipUuidForeignKeys = false } = {}) {
       await client.query(`DROP INDEX IF EXISTS ${table}_pkey`);
     await client.query("ALTER TABLE subjects DROP CONSTRAINT IF EXISTS subjects_class_id_name_key");
     await client.query("ALTER TABLE class_timetable DROP CONSTRAINT IF EXISTS class_timetable_class_id_weekday_period_key");
-    for (const [table, column] of activeReferences)
-      await client.query(
-        `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${table}_${column}_fkey`,
-      );
 
     for (const [table, column] of activeReferences) {
       const oldColumn = `integer_${column}_migration`;
