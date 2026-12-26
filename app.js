@@ -850,6 +850,30 @@ function renderTimetable(data) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }, false, "subtle");
     downloadCurrent.disabled = !data.timetable.length;
+    button(card, "Tải mẫu minh họa lớp 7A4 (.tsv)", () => {
+      const sampleSchedule = [
+        [1, ["HĐTN", "Ngữ Văn", "Công nghệ", "KHTN", "GDĐP"]],
+        [2, ["KHTN", "Toán", "Toán", "LSDL(Địa lí)", "GDTC"]],
+        [3, ["Toán", "Ngữ Văn", "Ngữ Văn", "NT(Mỹ thuật)", "Ngoại ngữ (Anh)"]],
+        [4, ["Toán", "NT(Âm nhạc)", "Ngoại ngữ (Anh)", "LSDL(Lịch sử)", "GDTC"]],
+        [5, ["KHTN", "LSDL(Lịch sử)", "Ngoại ngữ (Anh)", "Tin học", "Ngữ Văn"]],
+        [6, ["GDCD", "KHTN", "HĐTN"]],
+      ].flatMap(([weekday, subjects]) =>
+        subjects.map((subject, index) => [weekday, index + 1, subject, "", "", ""]),
+      );
+      const rows = [
+        ["Thứ", "Tiết", "Môn học", "Giờ bắt đầu", "Giờ kết thúc", "Giáo viên phụ trách"],
+        ...sampleSchedule,
+      ];
+      const tsv = rows.map((row) => row.join("\t")).join("\r\n") + "\r\n";
+      const url = URL.createObjectURL(new Blob(["\uFEFF", tsv], { type: "text/tab-separated-values;charset=utf-8" }));
+      const link = el(document.body, "a", "");
+      link.href = url;
+      link.download = "mau-thoi-khoa-bieu-7a4.tsv";
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, false, "subtle");
     button(card, "Tải mẫu trống thời khóa biểu (.tsv)", () => {
       const template = "\uFEFFThứ\tTiết\tMôn học\tGiờ bắt đầu\tGiờ kết thúc\tGiáo viên phụ trách\n";
       const url = URL.createObjectURL(new Blob([template], { type: "text/tab-separated-values;charset=utf-8" }));
@@ -870,7 +894,7 @@ function renderTimetable(data) {
         await change("scheduleImport", { text: await file.text() });
       },
       {
-        description: "Mỗi dòng là một tiết: Thứ (1=Thứ Hai … 7=Chủ nhật), tiết số (1–12), tên môn đã đăng ký, giờ bắt đầu, giờ kết thúc và giáo viên phụ trách. Thời gian/giáo viên có thể để trống. Tải thời khóa biểu hiện tại để chỉnh sửa rồi nhập lại; tệp nhập chỉ thêm/cập nhật ô thứ-tiết, không xóa tiết khi bạn xóa dòng khỏi tệp. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
+        description: "Mỗi dòng là một tiết: Thứ (1=Thứ Hai … 7=Chủ nhật), tiết số (1–12), tên môn đã đăng ký, giờ bắt đầu, giờ kết thúc và giáo viên phụ trách. Thời gian/giáo viên có thể để trống. Mẫu minh họa 7A4 lấy theo ảnh; hãy sửa tên môn cho khớp môn đã đăng ký ở lớp trước khi nhập. Tải thời khóa biểu hiện tại để chỉnh sửa rồi nhập lại; tệp nhập chỉ thêm/cập nhật ô thứ-tiết, không xóa tiết khi bạn xóa dòng khỏi tệp. Ban phụ huynh cần được quản trị viên cấp quyền quản lý thời khóa biểu.",
       },
     );
     importForm.classList.add("timetable-import-form");
